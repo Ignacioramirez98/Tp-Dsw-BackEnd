@@ -535,6 +535,55 @@ describe('API - ABM de Usuarios', () => {
         expect((await login('abm_suelto', 'nueva-clave-1')).status).toBe(200);
     });
 
+    it('un usuario desactivado pierde el acceso aunque su token todavía no venció', async () => {
+        const sesion = await login('abm_suelto', 'nueva-clave-1');
+        const token = sesion.body.token;
+        expect((await request(app).get(`/clientes/${ids.cliente}`).set(auth(token))).status).toBe(200);
+
+        await request(app).patch(`/usuarios/${ids.suelto}/desactivar`).set(auth(tokenAdmin));
+        const bloqueado = await request(app).get(`/clientes/${ids.cliente}`).set(auth(token));
+        expect(bloqueado.status).toBe(401);
+        expect(bloqueado.body.codigo).toBe('usuario_desactivado');
+
+        // Al reactivarlo, el mismo token vuelve a servir
+        await request(app).patch(`/usuarios/${ids.suelto}/activar`).set(auth(tokenAdmin));
+        expect((await request(app).get(`/clientes/${ids.cliente}`).set(auth(token))).status).toBe(200);
+    });
+
+    it('si le cambian el rol, el token viejo deja de servir y tiene que volver a entrar', async () => {
+        const clienteId = (await request(app).post('/clientes').send({
+            nombre: 'Cambio', apellido: 'Rol', dni: '35000011', mail: 'cambio@mail.com', telefono: '3415550011', direccion: 'Calle 2',
+        })).body.data.id;
+        const operarioId = (await request(app).post('/operarios').set(auth(tokenAdmin)).send({
+            nombre: 'Cambio', apellido: 'Operario', mail: 'cambioop@mail.com', dni: '35000012', telefono: '3415550012',
+        })).body.data.id;
+        const usuarioId = (await crear('abm_cambio', { clienteId })).body.data.usuarioId;
+        const token = (await login('abm_cambio')).body.token;
+        expect((await request(app).get('/ventas').set(auth(token))).status).toBe(200);
+
+        const cambio = await request(app).patch(`/usuarios/${usuarioId}`).set(auth(tokenAdmin)).send({ rol: 'operario', operarioId });
+        expect(cambio.status).toBe(200);
+
+        const viejo = await request(app).get('/ventas').set(auth(token));
+        expect(viejo.status).toBe(401);
+        expect(viejo.body.codigo).toBe('sesion_desactualizada');
+
+        // Con un login nuevo entra con el rol nuevo
+        const nuevo = (await login('abm_cambio')).body.token;
+        expect((await request(app).get('/solicitudes-servicio').set(auth(nuevo))).status).toBe(200);
+    });
+
+    it('un usuario eliminado pierde el acceso', async () => {
+        const usuarioId = (await crear('abm_borrar', { rol: 'operario' })).body.data.usuarioId;
+        const token = (await login('abm_borrar')).body.token;
+        expect((await request(app).get('/productos').set(auth(token))).status).toBe(200);
+
+        expect((await request(app).delete(`/usuarios/${usuarioId}`).set(auth(tokenAdmin))).status).toBe(200);
+        const res = await request(app).get('/productos').set(auth(token));
+        expect(res.status).toBe(401);
+        expect(res.body.codigo).toBe('usuario_inexistente');
+    });
+
     it('un admin no puede desactivarse ni eliminarse a sí mismo', async () => {
         expect((await request(app).patch(`/usuarios/${ids.admin}/desactivar`).set(auth(tokenAdminUsuarios))).status).toBe(403);
         expect((await request(app).patch(`/usuarios/${ids.admin}`).set(auth(tokenAdminUsuarios)).send({ activo: false })).status).toBe(403);
