@@ -160,6 +160,8 @@ Agregar a todas las peticiones protegidas:
 Authorization: Bearer <token>
 ```
 
+El token dura `JWT_EXPIRES_IN` (1 hora por defecto), pero en cada petición también se controla la cuenta en la base: si el admin la desactiva, la elimina o le cambia el rol o el perfil, el token deja de servir en el momento. La API responde `401` con un `codigo` (`usuario_desactivado`, `usuario_inexistente` o `sesion_desactualizada`) y el front cierra la sesión explicando el motivo.
+
 ---
 
 ## Endpoints Principales
