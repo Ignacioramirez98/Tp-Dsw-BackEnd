@@ -116,7 +116,7 @@ describe('UsuarioService - editar', () => {
             const res: any = await service.update(juan._id.toHexString(), { rol: 'vendedor', vendedorId: vendedorId.toHexString() }, elAdmin);
 
             expect(juan.rol).toBe('vendedor');
-            expect(juan.cliente).toBeNull();
+            expect(juan.cliente).toBeUndefined(); // se borra el campo, no queda en null
             expect(res.vendedorId).toEqual(vendedorId);
             expect(res.clienteId).toBeNull();
         });

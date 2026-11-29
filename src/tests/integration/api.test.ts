@@ -517,6 +517,14 @@ describe('API - ABM de Usuarios', () => {
         const repetido = await crear('abm_varios_3', { clienteId: uno });
         expect(repetido.status).toBe(409);
         expect(repetido.body.message).toBe('Ese cliente ya tiene un usuario');
+
+        // Los perfiles que no usa no se guardan en null: así ni un índice viejo puede chocar
+        const { getORM } = await import('../../shared/db/conn.js');
+        const usuarios = getORM().em.getConnection().getDb().collection('usuarios');
+        const conNull = await usuarios.countDocuments({
+            $or: ['clienteId', 'vendedorId', 'operarioId'].map((campo) => ({ [campo]: { $type: 'null' } })),
+        });
+        expect(conNull).toBe(0);
     });
 
     it('solo el admin gestiona usuarios', async () => {
