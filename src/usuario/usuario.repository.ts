@@ -34,7 +34,7 @@ export class UsuarioRepository extends BaseRepository<Usuario> {
         const usuarios = await this.em.find(Usuario, { [campo]: perfilId } as FilterQuery<Usuario>);
         for (const usuario of usuarios) {
             usuario.activo = false;
-            usuario[campo] = null;
+            usuario[campo] = undefined; // borra el campo del documento (no lo deja en null)
         }
         await this.em.flush();
     }

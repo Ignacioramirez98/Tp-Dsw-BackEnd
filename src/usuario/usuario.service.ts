@@ -90,9 +90,10 @@ export class UsuarioService {
             usuario: validated.usuario,
             contraseña: await bcrypt.hash(validated.contraseña, 10),
             rol: validated.rol,
-            cliente: validated.clienteId ? parseId(validated.clienteId, 'clienteId') : null,
-            vendedor: validated.vendedorId ? parseId(validated.vendedorId, 'vendedorId') : null,
-            operario: validated.operarioId ? parseId(validated.operarioId, 'operarioId') : null,
+            // Solo se guarda el perfil que tiene: los otros quedan sin el campo (no en null)
+            ...(validated.clienteId && { cliente: parseId(validated.clienteId, 'clienteId') }),
+            ...(validated.vendedorId && { vendedor: parseId(validated.vendedorId, 'vendedorId') }),
+            ...(validated.operarioId && { operario: parseId(validated.operarioId, 'operarioId') }),
             activo: true,
         });
 
@@ -218,8 +219,8 @@ export class UsuarioService {
         const cambios: Record<string, unknown> = {};
         if (cambiaRol) {
             cambios.rol = rolFinal;
-            // El rol nuevo se queda solo con su propio perfil
-            for (const campo of PERFILES) cambios[campo] = null;
+            // El rol nuevo se queda solo con su propio perfil (undefined borra el campo del documento)
+            for (const campo of PERFILES) cambios[campo] = undefined;
         }
         if (perfilDelRol && perfilId) {
             const id = parseId(perfilId, `${perfilDelRol}Id`);

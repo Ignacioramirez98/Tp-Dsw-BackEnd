@@ -10,8 +10,8 @@ const INDICES_VIEJOS: Record<string, string[]> = {
 };
 
 /**
- * Deja la base con los índices de las entidades: primero borra los viejos y después crea los
- * que faltan. Se puede correr las veces que haga falta (el seed lo corre en cada ejecución).
+ * Deja la base con los índices de las entidades: borra los viejos, limpia los perfiles en null
+ * de los usuarios y después crea los índices que faltan. Se puede correr las veces que haga falta (el seed lo corre en cada ejecución).
  */
 export async function crearIndices(orm: MikroORM): Promise<void> {
     const db = orm.em.getConnection().getDb();
@@ -22,6 +22,13 @@ export async function crearIndices(orm: MikroORM): Promise<void> {
         const actuales = (await db.collection(coleccion).listIndexes().toArray()).map((i) => i.name as string);
         for (const nombre of nombres.filter((n) => actuales.includes(n))) {
             await db.collection(coleccion).dropIndex(nombre);
+        }
+    }
+
+    // Los usuarios creados antes guardaban en null los perfiles que no usan: se borra ese campo
+    if (existentes.includes('usuarios')) {
+        for (const campo of ['clienteId', 'vendedorId', 'operarioId']) {
+            await db.collection('usuarios').updateMany({ [campo]: { $type: 'null' } }, { $unset: { [campo]: '' } });
         }
     }
 
