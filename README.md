@@ -338,7 +338,7 @@ Cuando un cliente crea una venta, la API la registra siempre a su nombre, en est
 
 La API corre en Vercel como función serverless: `api/index.js` usa el código compilado por `npm run build` (`dist/`) y abre la conexión a MongoDB una sola vez por instancia. `vercel.json` manda todas las rutas a esa función y sirve `public/` como archivos estáticos.
 
-1. **Base de datos:** cluster de MongoDB Atlas con un usuario de lectura/escritura y `0.0.0.0/0` en *Network Access* (Vercel no tiene IP fija). Cargar datos con `npm run seed -- --demo` apuntando el `.env` a esa base: además de los datos, el seed crea los índices únicos.
+1. **Base de datos:** cluster de MongoDB Atlas con un usuario de lectura/escritura y `0.0.0.0/0` en *Network Access* (Vercel no tiene IP fija). Cargar datos con `npm run seed -- --demo` apuntando el `.env` a esa base: además de los datos, el seed crea los índices únicos (y borra los de versiones anteriores, así que conviene volver a correrlo después de actualizar).
 2. **Proyecto en Vercel:** importar el repo, Framework Preset *Other*, Root Directory `./`. El build (`npm run build`) y la salida los define `vercel.json`.
 3. **Variables de entorno** del proyecto:
 

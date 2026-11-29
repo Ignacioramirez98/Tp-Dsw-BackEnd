@@ -37,10 +37,13 @@ beforeAll(async () => {
     const { initializeORM, closeORM } = await import('../../shared/db/conn.js');
     const { createApp } = await import('../../app.js');
     const { Usuario } = await import('../../usuario/usuario.entity.js');
+    const { crearIndices } = await import('../../shared/db/indices.js');
 
     const orm = await initializeORM();
     cerrarORM = closeORM;
     await orm.getSchemaGenerator().clearDatabase();
+    // Los mismos índices que crea el seed en la base real (único de usuario, de perfil, de factura...)
+    await crearIndices(orm);
 
     // Usuarios iniciales (no se pueden crear admins por la API)
     const em = orm.em.fork();
@@ -495,6 +498,25 @@ describe('API - ABM de Usuarios', () => {
 
         const detalle = await request(app).get(`/usuarios/${ids.suelto}`).set(auth(tokenAdmin));
         expect(detalle.body.data).toMatchObject({ usuario: 'abm_suelto', rol: 'cliente', activo: true, clienteId: ids.cliente });
+    });
+
+    it('varios usuarios sin algún perfil no chocan entre sí, pero un perfil no se repite', async () => {
+        // Antes los índices únicos contaban los perfiles vacíos (null) y el segundo alta daba 409
+        const nuevoCliente = async (dni: string) => (await request(app).post('/clientes').send({
+            nombre: 'Varios', apellido: `Cliente ${dni}`, dni, mail: `c${dni}@mail.com`, telefono: '3415550010', direccion: 'Calle 2',
+        })).body.data.id as string;
+        const [uno, dos] = [await nuevoCliente('35000011'), await nuevoCliente('35000012')];
+
+        expect((await crear('abm_varios_1', { clienteId: uno })).status).toBe(201);
+        expect((await crear('abm_varios_2', { clienteId: dos })).status).toBe(201);
+        const operarioId = (await request(app).post('/operarios').set(auth(tokenAdmin)).send({
+            nombre: 'Varios', apellido: 'Operario', mail: 'varios.op@mail.com', dni: '35000013', telefono: '3415550013',
+        })).body.data.id;
+        expect((await crear('abm_varios_op', { rol: 'operario', operarioId })).status).toBe(201);
+
+        const repetido = await crear('abm_varios_3', { clienteId: uno });
+        expect(repetido.status).toBe(409);
+        expect(repetido.body.message).toBe('Ese cliente ya tiene un usuario');
     });
 
     it('solo el admin gestiona usuarios', async () => {
