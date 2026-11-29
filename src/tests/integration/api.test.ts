@@ -801,3 +801,106 @@ describe('API - CUU Realizar facturación', () => {
         expect((await request(app).get(`/ventas/${sinFactura}/factura`).set(auth(tokenAdmin))).status).toBe(404);
     });
 });
+
+describe('API - paginación y búsqueda en el servidor', () => {
+    const ids: Record<string, string> = {};
+    let tokenMartin = '';
+    const get = (url: string, token = tokenAdmin) => request(app).get(url).set(auth(token));
+
+    beforeAll(async () => {
+        // 12 productos con un prefijo propio para no mezclarse con los de otros tests
+        for (let i = 1; i <= 12; i++) {
+            const nombre = `Zeta Producto ${String(i).padStart(2, '0')}`;
+            const res = await request(app).post('/productos').set(auth(tokenAdmin))
+                .send({ nombre, descripcion: 'para paginar', importe_compra: 1, importe_venta: 100 * i, stock: 50 });
+            ids[nombre] = res.body.data.id;
+        }
+        ids.cliente = (await request(app).post('/clientes').send({
+            nombre: 'Martín', apellido: 'Pérez Zubiría', dni: '36000001', mail: 'martin@mail.com', telefono: '3415557001', direccion: 'Calle 9',
+        })).body.data.id;
+        ids.vendedor = (await request(app).post('/vendedores').set(auth(tokenAdmin)).send({
+            nombre: 'Paula', apellido: 'Paginada', mail: 'paula@mail.com', dni: '36000002', telefono: '3415557002',
+        })).body.data.id;
+        await request(app).post('/usuarios').set(auth(tokenAdmin))
+            .send({ usuario: 'martin', contraseña: 'martin123', rol: 'cliente', clienteId: ids.cliente });
+        tokenMartin = (await request(app).post('/usuarios/login').send({ usuario: 'martin', contraseña: 'martin123' })).body.token;
+    });
+
+    it('devuelve solo la página pedida, con el total y la cantidad de páginas', async () => {
+        const primera = await get('/productos?pagina=1&porPagina=5&busqueda=zeta');
+        expect(primera.status).toBe(200);
+        expect(primera.body.paginacion).toEqual({ pagina: 1, porPagina: 5, total: 12, totalPaginas: 3 });
+        expect(primera.body.data.map((p: any) => p.nombre)).toEqual(
+            ['01', '02', '03', '04', '05'].map((n) => `Zeta Producto ${n}`),
+        );
+
+        const ultima = await get('/productos?pagina=3&porPagina=5&busqueda=zeta');
+        expect(ultima.body.data.map((p: any) => p.nombre)).toEqual(['Zeta Producto 11', 'Zeta Producto 12']);
+
+        const fueraDeRango = await get('/productos?pagina=9&porPagina=5&busqueda=zeta');
+        expect(fueraDeRango.body.data).toHaveLength(0);
+        expect(fueraDeRango.body.paginacion.total).toBe(12);
+    });
+
+    it('sin "pagina" devuelve la lista completa como antes (la usan los desplegables)', async () => {
+        const res = await get('/productos?busqueda=zeta');
+        expect(res.body.data).toHaveLength(12);
+        expect(res.body).not.toHaveProperty('paginacion');
+    });
+
+    it('valida los parámetros de paginación', async () => {
+        expect((await get('/productos?pagina=0')).status).toBe(400);
+        expect((await get('/productos?pagina=dos')).status).toBe(400);
+        expect((await get('/productos?pagina=1&porPagina=101')).status).toBe(400);
+        const porDefecto = await get('/productos?pagina=1');
+        expect(porDefecto.body.paginacion.porPagina).toBe(10);
+    });
+
+    it('busca por varias palabras en distintos campos, sin distinguir mayúsculas ni tildes', async () => {
+        const nombres = async (busqueda: string) =>
+            (await get(`/clientes?pagina=1&busqueda=${encodeURIComponent(busqueda)}`)).body.data.map((c: any) => c.apellido);
+
+        expect(await nombres('martin perez')).toEqual(['Pérez Zubiría']);
+        expect(await nombres('ZUBIRIA')).toEqual(['Pérez Zubiría']);
+        expect(await nombres('36000001')).toEqual(['Pérez Zubiría']);
+        expect(await nombres('martin gomez')).toEqual([]);
+        // Caracteres especiales: se buscan como texto, no rompen la consulta
+        expect((await get('/clientes?pagina=1&busqueda=(%5B*')).status).toBe(200);
+    });
+
+    it('en ventas busca por cliente o producto, y el cliente solo pagina sus compras', async () => {
+        const pedido = await request(app).post('/ventas').set(auth(tokenMartin))
+            .send({ items: [{ productoId: ids['Zeta Producto 07'], cantidad: 1 }] });
+        expect(pedido.status).toBe(201);
+        ids.venta = pedido.body.data.id;
+
+        const porProducto = await get('/ventas?pagina=1&busqueda=zeta producto 07');
+        expect(porProducto.body.data.map((v: any) => v.id)).toEqual([ids.venta]);
+        const porCliente = await get('/ventas?pagina=1&busqueda=zubiria');
+        expect(porCliente.body.data.map((v: any) => v.id)).toEqual([ids.venta]);
+
+        const propias = await get('/ventas?pagina=1&porPagina=50', tokenMartin);
+        expect(propias.body.paginacion.total).toBe(1);
+        expect(propias.body.data[0].cliente.apellido).toBe('Pérez Zubiría');
+    });
+
+    it('en facturas busca por los datos del cliente copiados en el comprobante', async () => {
+        await request(app).post(`/ventas/${ids.venta}/concretar`).set(auth(tokenAdmin)).send({ vendedorId: ids.vendedor });
+        expect((await request(app).post(`/ventas/${ids.venta}/facturar`).set(auth(tokenAdmin))).status).toBe(201);
+
+        const res = await get('/facturas?pagina=1&busqueda=perez zubiria');
+        expect(res.body.paginacion.total).toBe(1);
+        expect(res.body.data[0].receptor.nombre).toBe('Martín Pérez Zubiría');
+    });
+
+    it('en usuarios busca por la persona vinculada y devuelve su nombre', async () => {
+        const res = await get('/usuarios?pagina=1&busqueda=zubiria');
+        expect(res.body.data).toHaveLength(1);
+        expect(res.body.data[0]).toMatchObject({ usuario: 'martin', perfil: 'Pérez Zubiría, Martín' });
+        expect(JSON.stringify(res.body)).not.toContain('contraseña');
+
+        const porRol = await get('/usuarios?pagina=1&porPagina=100&busqueda=administrador');
+        expect(porRol.body.data.length).toBeGreaterThan(0);
+        expect(porRol.body.data.every((u: any) => u.rol === 'admin')).toBe(true);
+    });
+});

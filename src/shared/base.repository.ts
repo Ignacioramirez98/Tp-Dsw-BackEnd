@@ -2,6 +2,7 @@ import { EntityName, FilterQuery, Populate } from '@mikro-orm/core';
 import { ObjectId } from 'mongodb';
 import { getEM } from './db/conn.js';
 import { Repository } from './repository.js';
+import { desplazamiento, type Paginacion } from './utils/paginacion.js';
 
 /**
  * Implementación común del patrón Repository sobre MikroORM.
@@ -11,6 +12,8 @@ import { Repository } from './repository.js';
 export abstract class BaseRepository<T extends { _id: ObjectId }> implements Repository<T> {
     protected abstract readonly entity: EntityName<T>;
     protected readonly populate: string[] = [];
+    /** Orden de los listados paginados (siempre se agrega _id al final para que el orden sea estable). */
+    protected readonly orden: Record<string, 'asc' | 'desc'> = {};
 
     protected get em() {
         return getEM();
@@ -20,6 +23,30 @@ export abstract class BaseRepository<T extends { _id: ObjectId }> implements Rep
         return this.em.find(this.entity, filters ?? ({} as FilterQuery<T>), {
             populate: this.populate as unknown as Populate<T, any>,
         });
+    }
+
+    /**
+     * Una página de resultados y el total que coincide con el filtro, en una sola llamada
+     * (findAndCount): la base devuelve solo los registros de esa página.
+     */
+    public async findPage(filters: FilterQuery<T>, paginacion: Paginacion): Promise<{ items: T[]; total: number }> {
+        const [items, total] = await this.em.findAndCount(this.entity, filters, {
+            populate: this.populate as unknown as Populate<T, any>,
+            orderBy: { ...this.orden, _id: 'asc' } as any,
+            limit: paginacion.porPagina,
+            offset: desplazamiento(paginacion),
+        });
+        return { items, total };
+    }
+
+    /**
+     * Ids de los documentos que cumplen el filtro (para buscar por datos de otra colección,
+     * ej. ventas cuyo cliente se llama "Juan"). Usa un EntityManager aparte: estas lecturas
+     * parciales no quedan mezcladas con las entidades completas de la request.
+     */
+    public async idsDonde(filters: FilterQuery<T>): Promise<ObjectId[]> {
+        const encontrados = await this.em.fork().find(this.entity, filters, { fields: ['_id'] as any });
+        return encontrados.map((e) => e._id);
     }
 
     public async findOne(item: { _id: ObjectId }): Promise<T | undefined> {

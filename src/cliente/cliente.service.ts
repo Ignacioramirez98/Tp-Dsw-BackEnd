@@ -5,12 +5,15 @@ import { SolicitudServicioRepository } from '../solicitud-servicio/solicitud-ser
 import { UsuarioRepository } from '../usuario/usuario.repository.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../shared/errors.js';
 import { parseId, toObjectId } from '../shared/utils/object-id.js';
+import { armarPagina, condicionDeBusqueda, conBusqueda, enCampos, type Paginacion, regexBusqueda } from '../shared/utils/paginacion.js';
 
 export interface ClienteFiltros {
     nombre?: string;
     apellido?: string;
     dni?: string;
     localidadId?: string;
+    /** Texto libre: busca en nombre, apellido, razón social, DNI y mail. */
+    busqueda?: string;
 }
 
 export class ClienteService {
@@ -22,13 +25,23 @@ export class ClienteService {
         private readonly usuarioRepository = new UsuarioRepository(),
     ) {}
 
-    findAll(filtros: ClienteFiltros = {}) {
+    private async consulta(filtros: ClienteFiltros) {
         const query: Record<string, unknown> = {};
-        if (filtros.nombre) query.nombre = { $regex: filtros.nombre, $options: 'i' };
-        if (filtros.apellido) query.apellido = { $regex: filtros.apellido, $options: 'i' };
+        if (filtros.nombre) query.nombre = regexBusqueda(filtros.nombre);
+        if (filtros.apellido) query.apellido = regexBusqueda(filtros.apellido);
         if (filtros.dni) query.dni = filtros.dni;
         if (filtros.localidadId) query.localidad = parseId(filtros.localidadId, 'localidadId');
-        return this.repository.findAll(query);
+        const campos = enCampos(['nombre', 'apellido', 'razon_social', 'dni', 'mail']);
+        return conBusqueda(query, await condicionDeBusqueda(filtros.busqueda, campos));
+    }
+
+    async findAll(filtros: ClienteFiltros = {}) {
+        return this.repository.findAll(await this.consulta(filtros));
+    }
+
+    async findPage(filtros: ClienteFiltros, paginacion: Paginacion) {
+        const { items, total } = await this.repository.findPage(await this.consulta(filtros), paginacion);
+        return armarPagina(items, total, paginacion);
     }
 
     async findOne(id: string) {

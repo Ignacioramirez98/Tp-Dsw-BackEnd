@@ -14,6 +14,7 @@ export interface DatosFactura extends Comprobante {
 
 export class FacturaRepository extends BaseRepository<Factura> {
     protected readonly entity = Factura;
+    protected readonly orden = { fechaEmision: 'desc', numero: 'desc' } as const;
 
     /** Igual que findAll, pero de la más nueva a la más vieja. */
     public override async findAll(filters: Record<string, unknown> = {}): Promise<Factura[]> {

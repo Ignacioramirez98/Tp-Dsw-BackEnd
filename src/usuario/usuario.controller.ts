@@ -1,5 +1,7 @@
 import { Request, Response } from 'express';
 import { UsuarioService } from './usuario.service.js';
+import { queryString } from '../shared/utils/query.js';
+import { leerPaginacion } from '../shared/utils/paginacion.js';
 
 const service = new UsuarioService();
 
@@ -16,8 +18,10 @@ export async function crearUsuario(req: Request, res: Response) {
 }
 
 /** Obtener todos los usuarios (solo admin). */
-export async function obtenerTodos(_req: Request, res: Response) {
-    res.json({ data: await service.findAll() });
+export async function obtenerTodos(req: Request, res: Response) {
+    const filtros = { busqueda: queryString(req, 'busqueda') };
+    const paginacion = leerPaginacion(req);
+    res.json(paginacion ? await service.findPage(filtros, paginacion) : { data: await service.findAll(filtros) });
 }
 
 /** Obtener un usuario por ID (solo admin). */

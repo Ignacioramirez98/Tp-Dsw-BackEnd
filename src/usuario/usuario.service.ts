@@ -6,6 +6,7 @@ import { loginSchema, crearUsuarioSchema, actualizarUsuarioSchema } from '../val
 import { config } from '../shared/config.js';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, UnauthorizedError } from '../shared/errors.js';
 import { parseId } from '../shared/utils/object-id.js';
+import { armarPagina, condicionDeBusqueda, conBusqueda, type Paginacion } from '../shared/utils/paginacion.js';
 
 /** Datos públicos de un usuario (nunca incluye la contraseña). */
 function toUsuarioDTO(usuario: Usuario) {
@@ -17,9 +18,19 @@ function toUsuarioDTO(usuario: Usuario) {
         clienteId: usuario.cliente?._id ?? null,
         vendedorId: usuario.vendedor?._id ?? null,
         operarioId: usuario.operario?._id ?? null,
+        perfil: nombreDelPerfil(usuario),
         createdAt: usuario.createdAt,
     };
 }
+
+/** "Apellido, Nombre" de la persona vinculada, si está cargada (null si no tiene o no se cargó). */
+function nombreDelPerfil(usuario: Usuario): string | null {
+    const persona = usuario.cliente ?? usuario.vendedor ?? usuario.operario;
+    return persona && typeof persona.apellido === 'string' ? `${persona.apellido}, ${persona.nombre}` : null;
+}
+
+/** Nombre de cada rol como se ve en la pantalla (para poder buscar "administrador"). */
+const ETIQUETA_ROL: Record<Rol, string> = { admin: 'Administrador', vendedor: 'Vendedor', operario: 'Operario', cliente: 'Cliente' };
 
 /** Quién hace el pedido: sirve para que un admin no pueda dejarse afuera a sí mismo. */
 export interface ActorUsuario {
@@ -82,9 +93,34 @@ export class UsuarioService {
         return { usuarioId: usuario._id, usuario: usuario.usuario, rol: usuario.rol };
     }
 
-    async findAll() {
-        const usuarios = await this.repository.findAll();
+    /** Busca en el nombre de usuario, el rol y el nombre de la persona vinculada. */
+    private async consulta(filtros: { busqueda?: string }) {
+        const condicion = await condicionDeBusqueda(filtros.busqueda, async (regex) => {
+            const persona = { $or: [{ nombre: regex }, { apellido: regex }] };
+            const [clientes, vendedores, operarios] = await Promise.all([
+                this.repository.idsDePerfiles('cliente', persona),
+                this.repository.idsDePerfiles('vendedor', persona),
+                this.repository.idsDePerfiles('operario', persona),
+            ]);
+            const roles = (Object.keys(ETIQUETA_ROL) as Rol[]).filter((rol) => regex.test(ETIQUETA_ROL[rol]) || regex.test(rol));
+            const alternativas: Record<string, unknown>[] = [{ usuario: regex }];
+            if (roles.length) alternativas.push({ rol: { $in: roles } });
+            if (clientes.length) alternativas.push({ cliente: { $in: clientes } });
+            if (vendedores.length) alternativas.push({ vendedor: { $in: vendedores } });
+            if (operarios.length) alternativas.push({ operario: { $in: operarios } });
+            return alternativas;
+        });
+        return conBusqueda({}, condicion);
+    }
+
+    async findAll(filtros: { busqueda?: string } = {}) {
+        const usuarios = await this.repository.findAll(await this.consulta(filtros));
         return usuarios.map(toUsuarioDTO);
+    }
+
+    async findPage(filtros: { busqueda?: string }, paginacion: Paginacion) {
+        const { items, total } = await this.repository.findPage(await this.consulta(filtros), paginacion);
+        return armarPagina(items.map(toUsuarioDTO), total, paginacion);
     }
 
     async findOne(id: string) {

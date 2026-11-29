@@ -1,18 +1,22 @@
 import { Request, Response } from 'express';
 import { VentaService } from './venta.service.js';
 import { queryString } from '../shared/utils/query.js';
+import { leerPaginacion } from '../shared/utils/paginacion.js';
 
 const service = new VentaService();
 
+/** Listado. Con ?pagina=N devuelve esa página y el total; sin pagina, la lista completa. */
 export async function findAll(req: Request, res: Response) {
-    const data = await service.findAll({
+    const filtros = {
         estado: queryString(req, 'estado'),
         clienteId: queryString(req, 'clienteId'),
         vendedorId: queryString(req, 'vendedorId'),
         desde: queryString(req, 'desde'),
         hasta: queryString(req, 'hasta'),
-    }, req.user);
-    res.json({ data });
+        busqueda: queryString(req, 'busqueda'),
+    };
+    const paginacion = leerPaginacion(req);
+    res.json(paginacion ? await service.findPage(filtros, paginacion, req.user) : { data: await service.findAll(filtros, req.user) });
 }
 
 export async function findOne(req: Request, res: Response) {
