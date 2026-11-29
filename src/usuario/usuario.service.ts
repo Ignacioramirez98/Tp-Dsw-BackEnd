@@ -79,6 +79,12 @@ export class UsuarioService {
         if (await this.repository.findByUsuario(validated.usuario)) {
             throw new ConflictError('El usuario ya existe');
         }
+        for (const campo of PERFILES) {
+            const perfilId = validated[`${campo}Id`];
+            if (perfilId && await this.repository.findByPerfil(campo, parseId(perfilId, `${campo}Id`))) {
+                throw new ConflictError(`Ese ${campo} ya tiene un usuario`);
+            }
+        }
 
         const usuario = await this.repository.add({
             usuario: validated.usuario,

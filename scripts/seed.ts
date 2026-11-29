@@ -15,6 +15,7 @@ import 'dotenv/config';
 import bcrypt from 'bcryptjs';
 import { EntityManager } from '@mikro-orm/core';
 import { initializeORM, closeORM } from '../src/shared/db/conn.js';
+import { crearIndices } from '../src/shared/db/indices.js';
 import { Usuario, Rol } from '../src/usuario/usuario.entity.js';
 import { Localidad } from '../src/localidad/localidad.entity.js';
 import { Cliente } from '../src/cliente/cliente.entity.js';
@@ -107,9 +108,10 @@ async function main() {
     const orm = await initializeORM();
     const em = orm.em.fork();
 
-    // Crea los índices únicos de las entidades (usuario, número de factura, una factura por venta).
+    // Crea los índices únicos de las entidades (usuario, perfil de cada usuario, número de factura,
+    // una factura por venta) y borra los que quedaron de versiones anteriores.
     // En una base nueva no existen hasta que alguien los crea; es seguro correrlo muchas veces.
-    await orm.getSchemaGenerator().ensureIndexes();
+    await crearIndices(orm);
     console.log('Índices de la base: creados o ya existentes');
 
     const adminUsuario = process.env.SEED_ADMIN_USUARIO || 'admin';
