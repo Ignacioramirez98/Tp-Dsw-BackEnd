@@ -11,6 +11,7 @@ export interface ItemVentaInput {
 
 export class VentaRepository extends BaseRepository<Venta> {
     protected readonly entity = Venta;
+    protected readonly orden = { fechaContacto: 'desc' } as const;
     protected readonly populate = ['cliente', 'cliente.localidad', 'vendedor', 'items', 'items.producto', 'servicios'];
 
     /** Igual que findAll, pero de la más nueva a la más vieja. */
@@ -68,6 +69,13 @@ export class VentaRepository extends BaseRepository<Venta> {
 
         await this.em.remove(venta).flush(); // cascade borra también los ítems
         return venta;
+    }
+
+    /** Ids de las ventas que tienen alguno de estos productos (para buscar ventas por producto). */
+    public async ventasConProductos(productoIds: ObjectId[]): Promise<ObjectId[]> {
+        if (!productoIds.length) return [];
+        const items = await this.em.fork().find(ItemVenta, { producto: { $in: productoIds } }, { fields: ['venta'] as any });
+        return items.map((item) => item.venta._id);
     }
 
     public async hasProducto(productoId: ObjectId): Promise<boolean> {

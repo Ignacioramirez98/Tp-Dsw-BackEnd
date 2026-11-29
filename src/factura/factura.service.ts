@@ -7,12 +7,15 @@ import { parseId, toObjectId } from '../shared/utils/object-id.js';
 import { UN_DIA_MS, leerFecha } from '../shared/utils/fechas.js';
 import { BadRequestError } from '../shared/errors.js';
 import { armarComprobante } from './factura.calculo.js';
+import { armarPagina, condicionDeBusqueda, conBusqueda, type Paginacion } from '../shared/utils/paginacion.js';
 
 export interface FacturaFiltros {
     clienteId?: string;
     /** Rango de fecha de emisión, en formato AAAA-MM-DD; ambos extremos incluidos. */
     desde?: string;
     hasta?: string;
+    /** Texto libre: busca en el número y en los datos del cliente de la factura. */
+    busqueda?: string;
 }
 
 /** Quién hace la petición (null en usos internos/tests: sin restricciones). */
@@ -24,7 +27,7 @@ export class FacturaService {
         private readonly ventaRepository = new VentaRepository(),
     ) {}
 
-    async findAll(filtros: FacturaFiltros = {}, actor?: ActorFactura) {
+    private async consulta(filtros: FacturaFiltros, actor?: ActorFactura) {
         const query: Record<string, unknown> = {};
         if (filtros.clienteId) query.cliente = parseId(filtros.clienteId, 'clienteId');
         if (filtros.desde || filtros.hasta) {
@@ -41,7 +44,18 @@ export class FacturaService {
         // Un cliente solo ve sus propias facturas, filtre lo que filtre
         if (actor?.rol === 'cliente') query.cliente = this.clienteDelActor(actor);
 
-        return this.repository.findAll(query);
+        // Los datos del cliente están copiados en la factura (receptor): se busca ahí
+        const campos = ['numero', 'receptor.nombre', 'receptor.razonSocial', 'receptor.dni'];
+        return conBusqueda(query, await condicionDeBusqueda(filtros.busqueda, (regex) => campos.map((campo) => ({ [campo]: regex }))));
+    }
+
+    async findAll(filtros: FacturaFiltros = {}, actor?: ActorFactura) {
+        return this.repository.findAll(await this.consulta(filtros, actor));
+    }
+
+    async findPage(filtros: FacturaFiltros, paginacion: Paginacion, actor?: ActorFactura) {
+        const { items, total } = await this.repository.findPage(await this.consulta(filtros, actor), paginacion);
+        return armarPagina(items, total, paginacion);
     }
 
     async findOne(id: string, actor?: ActorFactura) {

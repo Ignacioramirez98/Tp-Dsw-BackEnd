@@ -4,6 +4,7 @@ import { SolicitudServicio } from './solicitud-servicio.entity.js';
 
 export class SolicitudServicioRepository extends BaseRepository<SolicitudServicio> {
     protected readonly entity = SolicitudServicio;
+    protected readonly orden = { fechaSolicitud: 'desc' } as const;
     protected readonly populate = ['cliente', 'servicio', 'operario'];
 
     /** Igual que findAll, pero de la más nueva a la más vieja. */

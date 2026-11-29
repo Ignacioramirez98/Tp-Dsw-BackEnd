@@ -12,6 +12,7 @@ import type { AuthUser } from '../middleware/roleAuth.middleware.js';
 import { parseId, toObjectId } from '../shared/utils/object-id.js';
 import { UN_DIA_MS, inicioDelDia, leerFecha } from '../shared/utils/fechas.js';
 import { NOTIFICACION_OMITIDA, VentaNotificador, type Notificacion } from './venta.notificador.js';
+import { armarPagina, condicionDeBusqueda, conBusqueda, type Paginacion } from '../shared/utils/paginacion.js';
 
 export interface VentaFiltros {
     estado?: string;
@@ -20,6 +21,8 @@ export interface VentaFiltros {
     /** Rango de fecha del pedido (fechaContacto), en formato AAAA-MM-DD; ambos extremos incluidos. */
     desde?: string;
     hasta?: string;
+    /** Texto libre: busca en el cliente, el vendedor y los productos de la venta. */
+    busqueda?: string;
 }
 
 /** Quién hace la petición (null en usos internos/tests: sin restricciones). */
@@ -62,7 +65,7 @@ export class VentaService {
         private readonly notificador = new VentaNotificador(),
     ) {}
 
-    findAll(filtros: VentaFiltros = {}, actor?: Actor) {
+    private async consulta(filtros: VentaFiltros, actor?: Actor) {
         const query: Record<string, unknown> = {};
         if (filtros.estado) query.estado = filtros.estado;
         if (filtros.clienteId) query.cliente = parseId(filtros.clienteId, 'clienteId');
@@ -81,7 +84,30 @@ export class VentaService {
         // Un cliente solo ve sus propias compras, filtre lo que filtre
         if (actor?.rol === 'cliente') query.cliente = this.clienteDelActor(actor);
 
-        return this.repository.findAll(query);
+        // Cada palabra puede estar en el cliente, el vendedor o en alguno de los productos
+        const condicion = await condicionDeBusqueda(filtros.busqueda, async (regex) => {
+            const [clientes, vendedores, productos] = await Promise.all([
+                this.clienteRepository.idsDonde({ $or: [{ nombre: regex }, { apellido: regex }, { razon_social: regex }] }),
+                this.vendedorRepository.idsDonde({ $or: [{ nombre: regex }, { apellido: regex }] }),
+                this.productoRepository.idsDonde({ nombre: regex }),
+            ]);
+            const ventas = await this.repository.ventasConProductos(productos);
+            const alternativas: Record<string, unknown>[] = [];
+            if (clientes.length) alternativas.push({ cliente: { $in: clientes } });
+            if (vendedores.length) alternativas.push({ vendedor: { $in: vendedores } });
+            if (ventas.length) alternativas.push({ _id: { $in: ventas } });
+            return alternativas;
+        });
+        return conBusqueda(query, condicion);
+    }
+
+    async findAll(filtros: VentaFiltros = {}, actor?: Actor) {
+        return this.repository.findAll(await this.consulta(filtros, actor));
+    }
+
+    async findPage(filtros: VentaFiltros, paginacion: Paginacion, actor?: Actor) {
+        const { items, total } = await this.repository.findPage(await this.consulta(filtros, actor), paginacion);
+        return armarPagina(items, total, paginacion);
     }
 
     async findOne(id: string, actor?: Actor) {

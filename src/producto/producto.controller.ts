@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { ProductoService } from './producto.service.js';
 import { queryString } from '../shared/utils/query.js';
+import { leerPaginacion } from '../shared/utils/paginacion.js';
 
 const service = new ProductoService();
 
@@ -12,12 +13,15 @@ function conImagen(req: Request, res: Response) {
     return input;
 }
 
+/** Listado. Con ?pagina=N devuelve esa página y el total; sin pagina, la lista completa (desplegables). */
 export async function findAll(req: Request, res: Response) {
-    const data = await service.findAll({
+    const filtros = {
         nombre: queryString(req, 'nombre'),
         descripcion: queryString(req, 'descripcion'),
-    });
-    res.json({ data });
+        busqueda: queryString(req, 'busqueda'),
+    };
+    const paginacion = leerPaginacion(req);
+    res.json(paginacion ? await service.findPage(filtros, paginacion) : { data: await service.findAll(filtros) });
 }
 
 export async function findOne(req: Request, res: Response) {

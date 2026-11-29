@@ -7,12 +7,16 @@ import type { SolicitudServicio } from './solicitud-servicio.entity.js';
 import type { AuthUser } from '../middleware/roleAuth.middleware.js';
 import { parseId, toObjectId } from '../shared/utils/object-id.js';
 import { UN_DIA_MS, inicioDelDia, leerFecha } from '../shared/utils/fechas.js';
+import { armarPagina, condicionDeBusqueda, conBusqueda, type Paginacion } from '../shared/utils/paginacion.js';
+import { ClienteRepository } from '../cliente/cliente.repository.js';
 
 export interface SolicitudFiltros {
     estado?: string;
     /** Rango de la fecha del pedido (fechaSolicitud), en formato AAAA-MM-DD; ambos extremos incluidos. */
     desde?: string;
     hasta?: string;
+    /** Texto libre: busca en el servicio, el cliente y el operario. */
+    busqueda?: string;
 }
 
 /** Quién hace la petición (null en usos internos/tests: sin restricciones). */
@@ -32,9 +36,10 @@ export class SolicitudServicioService {
         private readonly repository = new SolicitudServicioRepository(),
         private readonly servicioRepository = new ServicioRepository(),
         private readonly operarioRepository = new OperarioRepository(),
+        private readonly clienteRepository = new ClienteRepository(),
     ) {}
 
-    findAll(filtros: SolicitudFiltros = {}, actor?: Actor) {
+    private async consulta(filtros: SolicitudFiltros, actor?: Actor) {
         const query: Record<string, unknown> = {};
         if (filtros.estado) query.estado = filtros.estado;
         if (filtros.desde || filtros.hasta) {
@@ -54,7 +59,29 @@ export class SolicitudServicioService {
             query.$or = [{ operario: this.operarioDelActor(actor) }, { operario: null }];
         }
 
-        return this.repository.findAll(query);
+        const condicion = await condicionDeBusqueda(filtros.busqueda, async (regex) => {
+            const persona = { $or: [{ nombre: regex }, { apellido: regex }] };
+            const [servicios, clientes, operarios] = await Promise.all([
+                this.servicioRepository.idsDonde({ descripcion: regex }),
+                this.clienteRepository.idsDonde(persona),
+                this.operarioRepository.idsDonde(persona),
+            ]);
+            const alternativas: Record<string, unknown>[] = [];
+            if (servicios.length) alternativas.push({ servicio: { $in: servicios } });
+            if (clientes.length) alternativas.push({ cliente: { $in: clientes } });
+            if (operarios.length) alternativas.push({ operario: { $in: operarios } });
+            return alternativas;
+        });
+        return conBusqueda(query, condicion);
+    }
+
+    async findAll(filtros: SolicitudFiltros = {}, actor?: Actor) {
+        return this.repository.findAll(await this.consulta(filtros, actor));
+    }
+
+    async findPage(filtros: SolicitudFiltros, paginacion: Paginacion, actor?: Actor) {
+        const { items, total } = await this.repository.findPage(await this.consulta(filtros, actor), paginacion);
+        return armarPagina(items, total, paginacion);
     }
 
     async findOne(id: string, actor?: Actor) {
