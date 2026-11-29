@@ -166,6 +166,22 @@ El token dura `JWT_EXPIRES_IN` (1 hora por defecto), pero en cada petición tamb
 
 ## Endpoints Principales
 
+### Paginación y búsqueda
+
+Los listados (`GET /clientes`, `/productos`, `/servicios`, `/vendedores`, `/operarios`, `/localidades`, `/usuarios`, `/ventas`, `/facturas` y `/solicitudes-servicio`) se pueden pedir paginados y con búsqueda, resueltos en la base:
+
+```bash
+GET /clientes?pagina=2&porPagina=10&busqueda=juan perez
+```
+
+```json
+{ "data": [ ... ], "paginacion": { "pagina": 2, "porPagina": 10, "total": 37, "totalPaginas": 4 } }
+```
+
+- `porPagina` va de 1 a 100 (por defecto 10). Valores inválidos responden 400.
+- `busqueda` separa las palabras y cada una tiene que aparecer en algún campo del registro (por ejemplo nombre o apellido), sin distinguir mayúsculas ni tildes. En ventas busca también por cliente, vendedor y productos; en solicitudes, por servicio, cliente y operario; en usuarios, por la persona vinculada.
+- Sin `pagina`, la respuesta es la lista completa (`{ "data": [...] }`), como la usan los desplegables de los formularios.
+
 ### Clientes
 
 - `POST /clientes` - Registrar nuevo cliente (público)

@@ -1,10 +1,15 @@
 import { Request, Response } from 'express';
 import { LocalidadService } from './localidad.service.js';
+import { queryString } from '../shared/utils/query.js';
+import { leerPaginacion } from '../shared/utils/paginacion.js';
 
 const service = new LocalidadService();
 
-export async function findAll(_req: Request, res: Response) {
-    res.json({ data: await service.findAll() });
+/** Listado. Con ?pagina=N devuelve esa página y el total; sin pagina, la lista completa (desplegables). */
+export async function findAll(req: Request, res: Response) {
+    const filtros = { busqueda: queryString(req, 'busqueda') };
+    const paginacion = leerPaginacion(req);
+    res.json(paginacion ? await service.findPage(filtros, paginacion) : { data: await service.findAll(filtros) });
 }
 
 export async function findOne(req: Request, res: Response) {

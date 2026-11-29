@@ -4,10 +4,13 @@ import { VentaRepository } from '../venta/venta.repository.js';
 import { SolicitudServicioRepository } from '../solicitud-servicio/solicitud-servicio.repository.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../shared/errors.js';
 import { parseId, toObjectId } from '../shared/utils/object-id.js';
+import { armarPagina, condicionDeBusqueda, conBusqueda, type Paginacion, regexBusqueda } from '../shared/utils/paginacion.js';
 
 export interface ServicioFiltros {
     descripcion?: string;
     operarioId?: string;
+    /** Texto libre: busca en la descripción y en el nombre del operario. */
+    busqueda?: string;
 }
 
 export class ServicioService {
@@ -18,11 +21,25 @@ export class ServicioService {
         private readonly solicitudRepository = new SolicitudServicioRepository(),
     ) {}
 
-    findAll(filtros: ServicioFiltros = {}) {
+    private async consulta(filtros: ServicioFiltros) {
         const query: Record<string, unknown> = {};
-        if (filtros.descripcion) query.descripcion = { $regex: filtros.descripcion, $options: 'i' };
+        if (filtros.descripcion) query.descripcion = regexBusqueda(filtros.descripcion);
         if (filtros.operarioId) query.operario = parseId(filtros.operarioId, 'operarioId');
-        return this.repository.findAll(query);
+        // Busca en la descripción y en el nombre del operario responsable
+        const condicion = await condicionDeBusqueda(filtros.busqueda, async (regex) => {
+            const operarios = await this.operarioRepository.idsDonde({ $or: [{ nombre: regex }, { apellido: regex }] });
+            return [{ descripcion: regex }, ...(operarios.length ? [{ operario: { $in: operarios } }] : [])];
+        });
+        return conBusqueda(query, condicion);
+    }
+
+    async findAll(filtros: ServicioFiltros = {}) {
+        return this.repository.findAll(await this.consulta(filtros));
+    }
+
+    async findPage(filtros: ServicioFiltros, paginacion: Paginacion) {
+        const { items, total } = await this.repository.findPage(await this.consulta(filtros), paginacion);
+        return armarPagina(items, total, paginacion);
     }
 
     async findOne(id: string) {
