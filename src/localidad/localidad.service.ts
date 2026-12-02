@@ -2,7 +2,7 @@ import { LocalidadRepository } from './localidad.repository.js';
 import { ClienteRepository } from '../cliente/cliente.repository.js';
 import { ConflictError, NotFoundError } from '../shared/errors.js';
 import { parseId } from '../shared/utils/object-id.js';
-import { armarPagina, condicionDeBusqueda, conBusqueda, enCampos, type Paginacion } from '../shared/utils/paginacion.js';
+import { armarPagina, condicionDeBusqueda, conBusqueda, enTerminosPropios, type Paginacion } from '../shared/utils/paginacion.js';
 
 export class LocalidadService {
     constructor(
@@ -12,7 +12,7 @@ export class LocalidadService {
 
     /** Búsqueda por texto (palabras sueltas, sin distinguir mayúsculas ni tildes). */
     private async consulta(filtros: { busqueda?: string }) {
-        return conBusqueda({}, await condicionDeBusqueda(filtros.busqueda, enCampos(['nombre', 'codigo_postal'])));
+        return conBusqueda({}, await condicionDeBusqueda(filtros.busqueda, enTerminosPropios));
     }
 
     async findAll(filtros: { busqueda?: string } = {}) {

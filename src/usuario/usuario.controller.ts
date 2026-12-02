@@ -11,6 +11,14 @@ export async function login(req: Request, res: Response) {
     res.json({ message: 'Login exitoso', token, data });
 }
 
+/**
+ * Datos de la sesión actual según la base: el front toma de acá el rol y los perfiles
+ * para decidir qué pantallas mostrar (nunca de lo que tenga guardado el navegador).
+ */
+export async function miSesion(req: Request, res: Response) {
+    res.json({ data: await service.sesion(String(req.user?.id ?? '')) });
+}
+
 /** Crear un nuevo usuario (solo admin). */
 export async function crearUsuario(req: Request, res: Response) {
     const data = await service.create(req.body);

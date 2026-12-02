@@ -2,6 +2,14 @@ import { ObjectId } from 'mongodb';
 import { BaseRepository } from '../shared/base.repository.js';
 import { ItemVenta } from './item-venta.entity.js';
 import { Venta } from './venta.entity.js';
+import { Producto } from '../producto/producto.entity.js';
+import type { EstadoVenta } from './venta.estados.js';
+
+/** Cuántas unidades de un producto mueve una venta (los renglones del mismo producto ya sumados). */
+export interface MovimientoStock {
+    producto: Producto;
+    cantidad: number;
+}
 
 export interface ItemVentaInput {
     producto: ObjectId;
@@ -55,8 +63,56 @@ export class VentaRepository extends BaseRepository<Venta> {
     }
 
     /**
-     * Guarda en un solo flush los cambios de la venta y de las entidades que se modificaron
-     * junto con ella (ej. el stock de los productos), así no queda un estado a medias.
+     * Cambia el estado solo si la venta sigue en el estado que se leyó, en una sola operación
+     * de la base. Si dos personas lo intentan a la vez, una sola lo logra (devuelve true).
+     */
+    public async cambiarEstadoSi(venta: Venta, desde: EstadoVenta, hacia: EstadoVenta): Promise<boolean> {
+        const cambiadas = await this.em.nativeUpdate(Venta, { _id: venta._id, estado: desde } as any, { estado: hacia });
+        if (cambiadas > 0) venta.estado = hacia;
+        return cambiadas > 0;
+    }
+
+    /**
+     * Descuenta el stock de cada producto con una actualización condicionada: la base lo resta
+     * solo si todavía alcanza (stock >= cantidad), así dos ventas simultáneas no venden de más.
+     * Si alguno no alcanza, devuelve lo que ya había descontado y responde cuáles faltaron.
+     * Al terminar recarga los productos para que en memoria quede el stock real.
+     */
+    public async descontarStock(movimientos: MovimientoStock[]): Promise<MovimientoStock[]> {
+        const descontados: MovimientoStock[] = [];
+        const faltantes: MovimientoStock[] = [];
+        for (const movimiento of movimientos) {
+            const { producto, cantidad } = movimiento;
+            const alcanzo = await this.em.nativeUpdate(Producto, { _id: producto._id, stock: { $gte: cantidad } } as any, { stock: { $inc: -cantidad } } as any);
+            (alcanzo > 0 ? descontados : faltantes).push(movimiento);
+        }
+        if (faltantes.length > 0) await this.sumarStock(descontados);
+        await this.recargar(movimientos);
+        return faltantes;
+    }
+
+    /** Devuelve el stock (al cancelar una venta concretada), con un incremento atómico. */
+    public async devolverStock(movimientos: MovimientoStock[]): Promise<void> {
+        await this.sumarStock(movimientos);
+        await this.recargar(movimientos);
+    }
+
+    private async sumarStock(movimientos: MovimientoStock[]): Promise<void> {
+        for (const { producto, cantidad } of movimientos) {
+            await this.em.nativeUpdate(Producto, { _id: producto._id } as any, { stock: { $inc: cantidad } } as any);
+        }
+    }
+
+    /** El stock se cambió directo en la base: se vuelve a leer para no guardar después un valor viejo. */
+    private async recargar(movimientos: MovimientoStock[]): Promise<void> {
+        for (const { producto } of movimientos) {
+            await this.em.refresh(producto);
+        }
+    }
+
+    /**
+     * Guarda los demás datos de la venta (vendedor, fechas). El estado y el stock ya se
+     * cambiaron antes con operaciones atómicas (cambiarEstadoSi, descontarStock, devolverStock).
      */
     public async guardarCambios(venta: Venta, data: Record<string, unknown>): Promise<void> {
         this.em.assign(venta, data);
@@ -76,6 +132,21 @@ export class VentaRepository extends BaseRepository<Venta> {
         if (!productoIds.length) return [];
         const items = await this.em.fork().find(ItemVenta, { producto: { $in: productoIds } }, { fields: ['venta'] as any });
         return items.map((item) => item.venta._id);
+    }
+
+    /**
+     * Cantidad e importe total de las ventas que cumplen el filtro, calculados en la base
+     * (una agregación que suma cantidad × precio de los ítems), sin traer las ventas.
+     * El filtro usa los nombres de campo de la base (vendedorId, fechaDeVenta).
+     */
+    public async totales(filtro: Record<string, unknown>): Promise<{ cantidad: number; importe: number }> {
+        const [resultado] = await (this.em as any).aggregate(Venta, [
+            { $match: filtro },
+            { $lookup: { from: 'items_venta', localField: '_id', foreignField: 'ventaId', as: 'items' } },
+            { $project: { importe: { $sum: { $map: { input: '$items', in: { $multiply: ['$$this.cantidad', '$$this.precioUnitario'] } } } } } },
+            { $group: { _id: null, cantidad: { $sum: 1 }, importe: { $sum: '$importe' } } },
+        ]);
+        return { cantidad: resultado?.cantidad ?? 0, importe: resultado?.importe ?? 0 };
     }
 
     public async hasProducto(productoId: ObjectId): Promise<boolean> {

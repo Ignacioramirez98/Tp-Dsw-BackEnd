@@ -22,6 +22,10 @@ import { errorHandler, notFoundHandler } from './middleware/error.middleware.js'
 export function createApp(orm: MikroORM) {
   const app = express();
 
+  // En Vercel el pedido llega a través de un proxy: la IP real del cliente viene en X-Forwarded-For
+  // (la usa el límite de intentos de login por IP)
+  app.set('trust proxy', 1);
+
   app.use(cors({
     origin: config.frontendOrigins,
     methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE'],

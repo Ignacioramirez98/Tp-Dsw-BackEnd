@@ -26,9 +26,9 @@ export class ServicioService {
         if (filtros.descripcion) query.descripcion = regexBusqueda(filtros.descripcion);
         if (filtros.operarioId) query.operario = parseId(filtros.operarioId, 'operarioId');
         // Busca en la descripción y en el nombre del operario responsable
-        const condicion = await condicionDeBusqueda(filtros.busqueda, async (regex) => {
-            const operarios = await this.operarioRepository.idsDonde({ $or: [{ nombre: regex }, { apellido: regex }] });
-            return [{ descripcion: regex }, ...(operarios.length ? [{ operario: { $in: operarios } }] : [])];
+        const condicion = await condicionDeBusqueda(filtros.busqueda, async (enTerminos) => {
+            const operarios = await this.operarioRepository.idsDonde(enTerminos);
+            return [enTerminos, ...(operarios.length ? [{ operario: { $in: operarios } }] : [])];
         });
         return conBusqueda(query, condicion);
     }

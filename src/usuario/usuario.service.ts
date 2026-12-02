@@ -4,7 +4,8 @@ import { UsuarioRepository, type CampoPerfil } from './usuario.repository.js';
 import { Usuario, type Rol } from './usuario.entity.js';
 import { loginSchema, crearUsuarioSchema, actualizarUsuarioSchema } from '../validators/usuario.validator.js';
 import { config } from '../shared/config.js';
-import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, UnauthorizedError } from '../shared/errors.js';
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, TooManyRequestsError, UnauthorizedError } from '../shared/errors.js';
+import { IntentosLoginEnBase, type IntentosLogin } from './intentos-login.js';
 import { parseId } from '../shared/utils/object-id.js';
 import { armarPagina, condicionDeBusqueda, conBusqueda, type Paginacion } from '../shared/utils/paginacion.js';
 
@@ -47,19 +48,47 @@ const PERFIL_POR_ROL: Record<Rol, CampoPerfil | null> = {
 
 const PERFILES: CampoPerfil[] = ['cliente', 'vendedor', 'operario'];
 
-export class UsuarioService {
-    constructor(private readonly repository = new UsuarioRepository()) {}
+const CREDENCIALES_INVALIDAS = 'Usuario o contraseña inválidos';
 
-    /** Login unificado para todos los roles. Devuelve el JWT y los datos del usuario. */
+/**
+ * Hash de relleno para comparar cuando el usuario no existe: así el login tarda lo mismo
+ * exista o no la cuenta, y el tiempo de respuesta no revela qué usuarios hay.
+ * Mismo costo (10) que las contraseñas reales.
+ */
+const HASH_DE_RELLENO = bcrypt.hashSync('relleno-para-usuarios-inexistentes', 10);
+
+export class UsuarioService {
+    constructor(
+        private readonly repository = new UsuarioRepository(),
+        private readonly intentos: IntentosLogin = new IntentosLoginEnBase(),
+    ) {}
+
+    /**
+     * Login unificado para todos los roles. Devuelve el JWT y los datos del usuario.
+     *
+     * - Usuario inexistente y contraseña incorrecta responden igual (401, mismo mensaje y mismo
+     *   tiempo): no se puede averiguar qué nombres de usuario existen.
+     * - Con 5 fallos seguidos, ese nombre queda bloqueado 15 minutos (429).
+     * - "Usuario desactivado" (403) solo se informa a quien puso la contraseña correcta.
+     */
     async login(input: unknown) {
         const { usuario: nombreUsuario, contraseña } = loginSchema.parse(input);
 
-        const usuario = await this.repository.findByUsuario(nombreUsuario);
-        if (!usuario) throw new UnauthorizedError('Usuario o contraseña inválidos');
-        if (!usuario.activo) throw new ForbiddenError('Usuario desactivado');
+        const bloqueadoHasta = await this.intentos.bloqueadoHasta(nombreUsuario);
+        if (bloqueadoHasta) {
+            const minutos = Math.max(1, Math.ceil((bloqueadoHasta.getTime() - Date.now()) / 60_000));
+            throw new TooManyRequestsError(`Demasiados intentos fallidos. Probá de nuevo en ${minutos} ${minutos === 1 ? 'minuto' : 'minutos'}.`);
+        }
 
-        const passwordValida = await bcrypt.compare(contraseña, usuario.contraseña);
-        if (!passwordValida) throw new UnauthorizedError('Usuario o contraseña inválidos');
+        const usuario = await this.repository.findByUsuario(nombreUsuario);
+        // Se compara siempre (con un hash de relleno si no existe), para que tarde lo mismo
+        const passwordValida = await bcrypt.compare(contraseña, usuario?.contraseña ?? HASH_DE_RELLENO);
+        if (!usuario || !passwordValida) {
+            await this.intentos.registrarFallo(nombreUsuario);
+            throw new UnauthorizedError(CREDENCIALES_INVALIDAS);
+        }
+        await this.intentos.limpiar(nombreUsuario);
+        if (!usuario.activo) throw new ForbiddenError('Usuario desactivado');
 
         const { _id, usuario: nombre, rol, clienteId, vendedorId, operarioId } = toUsuarioDTO(usuario);
 
@@ -79,14 +108,21 @@ export class UsuarioService {
         if (await this.repository.findByUsuario(validated.usuario)) {
             throw new ConflictError('El usuario ya existe');
         }
+        for (const campo of PERFILES) {
+            const perfilId = validated[`${campo}Id`];
+            if (perfilId && await this.repository.findByPerfil(campo, parseId(perfilId, `${campo}Id`))) {
+                throw new ConflictError(`Ese ${campo} ya tiene un usuario`);
+            }
+        }
 
         const usuario = await this.repository.add({
             usuario: validated.usuario,
             contraseña: await bcrypt.hash(validated.contraseña, 10),
             rol: validated.rol,
-            cliente: validated.clienteId ? parseId(validated.clienteId, 'clienteId') : null,
-            vendedor: validated.vendedorId ? parseId(validated.vendedorId, 'vendedorId') : null,
-            operario: validated.operarioId ? parseId(validated.operarioId, 'operarioId') : null,
+            // Solo se guarda el perfil que tiene: los otros quedan sin el campo (no en null)
+            ...(validated.clienteId && { cliente: parseId(validated.clienteId, 'clienteId') }),
+            ...(validated.vendedorId && { vendedor: parseId(validated.vendedorId, 'vendedorId') }),
+            ...(validated.operarioId && { operario: parseId(validated.operarioId, 'operarioId') }),
             activo: true,
         });
 
@@ -95,15 +131,15 @@ export class UsuarioService {
 
     /** Busca en el nombre de usuario, el rol y el nombre de la persona vinculada. */
     private async consulta(filtros: { busqueda?: string }) {
-        const condicion = await condicionDeBusqueda(filtros.busqueda, async (regex) => {
-            const persona = { $or: [{ nombre: regex }, { apellido: regex }] };
+        const condicion = await condicionDeBusqueda(filtros.busqueda, async (enTerminos, regex) => {
             const [clientes, vendedores, operarios] = await Promise.all([
-                this.repository.idsDePerfiles('cliente', persona),
-                this.repository.idsDePerfiles('vendedor', persona),
-                this.repository.idsDePerfiles('operario', persona),
+                this.repository.idsDePerfiles('cliente', enTerminos),
+                this.repository.idsDePerfiles('vendedor', enTerminos),
+                this.repository.idsDePerfiles('operario', enTerminos),
             ]);
+            // Los roles son 4 nombres fijos: se comparan en memoria
             const roles = (Object.keys(ETIQUETA_ROL) as Rol[]).filter((rol) => regex.test(ETIQUETA_ROL[rol]) || regex.test(rol));
-            const alternativas: Record<string, unknown>[] = [{ usuario: regex }];
+            const alternativas: Record<string, unknown>[] = [enTerminos];
             if (roles.length) alternativas.push({ rol: { $in: roles } });
             if (clientes.length) alternativas.push({ cliente: { $in: clientes } });
             if (vendedores.length) alternativas.push({ vendedor: { $in: vendedores } });
@@ -121,6 +157,17 @@ export class UsuarioService {
     async findPage(filtros: { busqueda?: string }, paginacion: Paginacion) {
         const { items, total } = await this.repository.findPage(await this.consulta(filtros), paginacion);
         return armarPagina(items.map(toUsuarioDTO), total, paginacion);
+    }
+
+    /**
+     * Sesión del usuario logueado, leída de la base (lo usa GET /usuarios/me).
+     * protectRoute ya comprobó que la cuenta existe, está activa y coincide con el token.
+     */
+    async sesion(usuarioId: string) {
+        const usuario = await this.repository.findOne({ _id: parseId(usuarioId) });
+        if (!usuario) throw new NotFoundError('Usuario no encontrado');
+        const { _id, usuario: nombre, rol, clienteId, vendedorId, operarioId, perfil } = toUsuarioDTO(usuario);
+        return { usuarioId: _id, usuario: nombre, rol, clienteId, vendedorId, operarioId, perfil };
     }
 
     async findOne(id: string) {
@@ -212,8 +259,8 @@ export class UsuarioService {
         const cambios: Record<string, unknown> = {};
         if (cambiaRol) {
             cambios.rol = rolFinal;
-            // El rol nuevo se queda solo con su propio perfil
-            for (const campo of PERFILES) cambios[campo] = null;
+            // El rol nuevo se queda solo con su propio perfil (undefined borra el campo del documento)
+            for (const campo of PERFILES) cambios[campo] = undefined;
         }
         if (perfilDelRol && perfilId) {
             const id = parseId(perfilId, `${perfilDelRol}Id`);

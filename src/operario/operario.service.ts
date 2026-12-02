@@ -4,7 +4,7 @@ import { SolicitudServicioRepository } from '../solicitud-servicio/solicitud-ser
 import { UsuarioRepository } from '../usuario/usuario.repository.js';
 import { ConflictError, NotFoundError } from '../shared/errors.js';
 import { parseId } from '../shared/utils/object-id.js';
-import { armarPagina, condicionDeBusqueda, conBusqueda, enCampos, type Paginacion } from '../shared/utils/paginacion.js';
+import { armarPagina, condicionDeBusqueda, conBusqueda, enTerminosPropios, type Paginacion } from '../shared/utils/paginacion.js';
 
 export class OperarioService {
     constructor(
@@ -16,7 +16,7 @@ export class OperarioService {
 
     /** Búsqueda por texto (palabras sueltas, sin distinguir mayúsculas ni tildes). */
     private async consulta(filtros: { busqueda?: string }) {
-        return conBusqueda({}, await condicionDeBusqueda(filtros.busqueda, enCampos(['nombre', 'apellido', 'dni', 'mail'])));
+        return conBusqueda({}, await condicionDeBusqueda(filtros.busqueda, enTerminosPropios));
     }
 
     async findAll(filtros: { busqueda?: string } = {}) {

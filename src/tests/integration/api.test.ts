@@ -37,10 +37,13 @@ beforeAll(async () => {
     const { initializeORM, closeORM } = await import('../../shared/db/conn.js');
     const { createApp } = await import('../../app.js');
     const { Usuario } = await import('../../usuario/usuario.entity.js');
+    const { crearIndices } = await import('../../shared/db/indices.js');
 
     const orm = await initializeORM();
     cerrarORM = closeORM;
     await orm.getSchemaGenerator().clearDatabase();
+    // Los mismos índices que crea el seed en la base real (único de usuario, de perfil, de factura...)
+    await crearIndices(orm);
 
     // Usuarios iniciales (no se pueden crear admins por la API)
     const em = orm.em.fork();
@@ -73,6 +76,28 @@ describe('API - autenticación', () => {
     it('login con contraseña incorrecta responde 401', async () => {
         const res = await request(app).post('/usuarios/login').send({ ...admin, contraseña: 'incorrecta' });
         expect(res.status).toBe(401);
+    });
+
+    it('5 logins fallidos seguidos bloquean ese usuario (429) sin afectar a los demás', async () => {
+        const intento = (contraseña: string) => request(app).post('/usuarios/login').send({ usuario: cliente.usuario, contraseña });
+        for (let i = 0; i < 5; i++) expect((await intento('incorrecta')).status).toBe(401);
+
+        const bloqueado = await intento(cliente.contraseña);
+        expect(bloqueado.status).toBe(429);
+        expect(bloqueado.body.message).toMatch(/Demasiados intentos fallidos/);
+        expect((await request(app).post('/usuarios/login').send(admin)).status).toBe(200);
+
+        // Se libera para el resto de los tests (como si hubieran pasado los 15 minutos)
+        const { getORM } = await import('../../shared/db/conn.js');
+        await getORM().em.getConnection().getDb().collection('intentos_login').deleteMany({});
+        expect((await intento(cliente.contraseña)).status).toBe(200);
+    });
+
+    it('usuario inexistente y contraseña incorrecta responden igual', async () => {
+        const inexistente = await request(app).post('/usuarios/login').send({ usuario: 'no-existe', contraseña: 'cualquiera' });
+        const malaClave = await request(app).post('/usuarios/login').send({ ...admin, contraseña: 'incorrecta' });
+        expect(inexistente.status).toBe(401);
+        expect(inexistente.body).toEqual(malaClave.body);
     });
 
     it('una ruta protegida sin token responde 401', async () => {
@@ -330,6 +355,41 @@ describe('API - CUU Concretar Venta', () => {
 
         expect((await request(app).delete(`/ventas/${ids.pedido}`).set(auth(tokenAdmin))).status).toBe(200);
     });
+
+    it('dos vendedores concretan a la vez con una sola unidad: uno lo logra y el otro recibe 409', async () => {
+        const ultimo = (await request(app).post('/productos').set(auth(tokenAdmin))
+            .send({ nombre: 'Último arado', descripcion: 'd', importe_compra: 1, importe_venta: 500, stock: 1 })).body.data.id;
+        const pedir = async () => (await request(app).post('/ventas').set(auth(tokenPedro))
+            .send({ items: [{ productoId: ultimo, cantidad: 1 }] })).body.data.id as string;
+        const [uno, dos] = [await pedir(), await pedir()];
+
+        const concretar = (id: string) => request(app).post(`/ventas/${id}/concretar`).set(auth(tokenVendedor)).send({ notificarCliente: false });
+        const respuestas = await Promise.all([concretar(uno), concretar(dos)]);
+
+        expect(respuestas.map((r) => r.status).sort()).toEqual([200, 409]);
+        expect((await request(app).get(`/productos/${ultimo}`).set(auth(tokenAdmin))).body.data.stock).toBe(0);
+        const estados = await Promise.all([uno, dos].map(async (id) => (await request(app).get(`/ventas/${id}`).set(auth(tokenAdmin))).body.data.estado));
+        expect(estados.sort()).toEqual(['concretada', 'pendiente']);
+    });
+
+    it('el mismo pedido concretado dos veces a la vez descuenta el stock una sola vez', async () => {
+        const id = (await request(app).post('/ventas').set(auth(tokenPedro))
+            .send({ items: [{ productoId: ids.producto, cantidad: 1 }] })).body.data.id;
+        const concretar = () => request(app).post(`/ventas/${id}/concretar`).set(auth(tokenVendedor)).send({ notificarCliente: false });
+
+        const respuestas = await Promise.all([concretar(), concretar()]);
+        expect(respuestas.map((r) => r.status).sort()).toEqual([200, 409]);
+        expect(await stock()).toBe(2);
+        ids.concretadaUna = id;
+    });
+
+    it('dos cancelaciones a la vez de una venta concretada devuelven el stock una sola vez', async () => {
+        const cancelar = () => request(app).post(`/ventas/${ids.concretadaUna}/cancelar`).set(auth(tokenVendedor)).send({ notificarCliente: false });
+
+        const respuestas = await Promise.all([cancelar(), cancelar()]);
+        expect(respuestas.map((r) => r.status).sort()).toEqual([200, 409]);
+        expect(await stock()).toBe(3);
+    });
 });
 
 describe('API - listado de ventas por rango de fecha', () => {
@@ -497,6 +557,49 @@ describe('API - ABM de Usuarios', () => {
         expect(detalle.body.data).toMatchObject({ usuario: 'abm_suelto', rol: 'cliente', activo: true, clienteId: ids.cliente });
     });
 
+    it('GET /usuarios/me devuelve la sesión según la base, para cualquier rol', async () => {
+        const token = (await login('abm_suelto')).body.token;
+        const propia = await request(app).get('/usuarios/me').set(auth(token));
+        expect(propia.status).toBe(200);
+        expect(propia.body.data).toMatchObject({
+            usuarioId: ids.suelto, usuario: 'abm_suelto', rol: 'cliente', clienteId: ids.cliente,
+            vendedorId: null, operarioId: null, perfil: 'Cliente, Abm',
+        });
+        expect(JSON.stringify(propia.body)).not.toContain('contraseña');
+
+        const delAdmin = await request(app).get('/usuarios/me').set(auth(tokenAdmin));
+        expect(delAdmin.body.data).toMatchObject({ usuario: admin.usuario, rol: 'admin', clienteId: null });
+
+        expect((await request(app).get('/usuarios/me')).status).toBe(401);
+    });
+
+    it('varios usuarios sin algún perfil no chocan entre sí, pero un perfil no se repite', async () => {
+        // Antes los índices únicos contaban los perfiles vacíos (null) y el segundo alta daba 409
+        const nuevoCliente = async (dni: string) => (await request(app).post('/clientes').send({
+            nombre: 'Varios', apellido: `Cliente ${dni}`, dni, mail: `c${dni}@mail.com`, telefono: '3415550010', direccion: 'Calle 2',
+        })).body.data.id as string;
+        const [uno, dos] = [await nuevoCliente('35000011'), await nuevoCliente('35000012')];
+
+        expect((await crear('abm_varios_1', { clienteId: uno })).status).toBe(201);
+        expect((await crear('abm_varios_2', { clienteId: dos })).status).toBe(201);
+        const operarioId = (await request(app).post('/operarios').set(auth(tokenAdmin)).send({
+            nombre: 'Varios', apellido: 'Operario', mail: 'varios.op@mail.com', dni: '35000013', telefono: '3415550013',
+        })).body.data.id;
+        expect((await crear('abm_varios_op', { rol: 'operario', operarioId })).status).toBe(201);
+
+        const repetido = await crear('abm_varios_3', { clienteId: uno });
+        expect(repetido.status).toBe(409);
+        expect(repetido.body.message).toBe('Ese cliente ya tiene un usuario');
+
+        // Los perfiles que no usa no se guardan en null: así ni un índice viejo puede chocar
+        const { getORM } = await import('../../shared/db/conn.js');
+        const usuarios = getORM().em.getConnection().getDb().collection('usuarios');
+        const conNull = await usuarios.countDocuments({
+            $or: ['clienteId', 'vendedorId', 'operarioId'].map((campo) => ({ [campo]: { $type: 'null' } })),
+        });
+        expect(conNull).toBe(0);
+    });
+
     it('solo el admin gestiona usuarios', async () => {
         expect((await request(app).get('/usuarios').set(auth(tokenCliente))).status).toBe(403);
         expect((await request(app).patch(`/usuarios/${ids.suelto}`).set(auth(tokenCliente)).send({ activo: false })).status).toBe(403);
@@ -525,8 +628,13 @@ describe('API - ABM de Usuarios', () => {
     });
 
     it('desactiva (ya no puede entrar) y vuelve a activar', async () => {
+        const tokenPrevio = (await login('abm_suelto', 'nueva-clave-1')).body.token;
         const baja = await request(app).patch(`/usuarios/${ids.suelto}/desactivar`).set(auth(tokenAdmin));
         expect(baja.status).toBe(200);
+        // Con la cuenta desactivada, /me tampoco confirma la sesión: el front la cierra
+        const me = await request(app).get('/usuarios/me').set(auth(tokenPrevio));
+        expect(me.status).toBe(401);
+        expect(me.body.codigo).toBe('usuario_desactivado');
         expect((await login('abm_suelto', 'nueva-clave-1')).status).toBe(403);
 
         const alta = await request(app).patch(`/usuarios/${ids.suelto}/activar`).set(auth(tokenAdmin));
@@ -868,6 +976,47 @@ describe('API - paginación y búsqueda en el servidor', () => {
         expect((await get('/clientes?pagina=1&busqueda=(%5B*')).status).toBe(200);
     });
 
+    it('busca por el comienzo de cada palabra y no expone el campo interno de búsqueda', async () => {
+        const apellidos = async (busqueda: string) =>
+            (await get(`/clientes?pagina=1&busqueda=${encodeURIComponent(busqueda)}`)).body.data.map((c: any) => c.apellido);
+        expect(await apellidos('zub')).toEqual(['Pérez Zubiría']);
+        expect(await apellidos('martin@mail')).toEqual(['Pérez Zubiría']);
+        // Una parte del medio de la palabra ya no coincide (es lo que permite usar el índice)
+        expect(await apellidos('ubiria')).toEqual([]);
+
+        const detalle = await get(`/clientes/${ids.cliente}`);
+        expect(detalle.body.data).not.toHaveProperty('terminos');
+    });
+
+    it('al editar, los términos se actualizan solos', async () => {
+        const nuevo = (await request(app).post('/clientes').send({
+            nombre: 'Ana', apellido: 'Provisoria', dni: '36000009', mail: 'ana@mail.com', telefono: '3415557009', direccion: 'Calle 1',
+        })).body.data.id;
+        expect((await request(app).patch(`/clientes/${nuevo}`).set(auth(tokenAdmin)).send({ apellido: 'Definitiva' })).status).toBe(200);
+
+        const buscar = async (texto: string) => (await get(`/clientes?pagina=1&busqueda=${texto}`)).body.paginacion.total;
+        expect(await buscar('definitiva')).toBe(1);
+        expect(await buscar('provisoria')).toBe(0);
+    });
+
+    it('la búsqueda usa el índice de terminos (no recorre toda la colección)', async () => {
+        const { getORM } = await import('../../shared/db/conn.js');
+        const plan: any = await getORM().em.getConnection().getDb().collection('clientes')
+            .find({ terminos: /^zub/ }).explain('queryPlanner');
+        expect(JSON.stringify(plan.queryPlanner.winningPlan)).toContain('IXSCAN');
+    });
+
+    it('el seed completa los términos de los documentos cargados antes de que existiera el campo', async () => {
+        const { getORM } = await import('../../shared/db/conn.js');
+        const { recalcularTerminos } = await import('../../shared/db/indices.js');
+        const db = getORM().em.getConnection().getDb();
+        await db.collection('localidades').insertOne({ nombre: 'Villa Gobernador Gálvez', codigo_postal: '2124' });
+
+        expect((await get('/localidades?pagina=1&busqueda=galvez')).body.paginacion.total).toBe(0);
+        await recalcularTerminos(getORM());
+        expect((await get('/localidades?pagina=1&busqueda=galvez')).body.paginacion.total).toBe(1);
+    });
+
     it('en ventas busca por cliente o producto, y el cliente solo pagina sus compras', async () => {
         const pedido = await request(app).post('/ventas').set(auth(tokenMartin))
             .send({ items: [{ productoId: ids['Zeta Producto 07'], cantidad: 1 }] });
@@ -902,5 +1051,55 @@ describe('API - paginación y búsqueda en el servidor', () => {
         const porRol = await get('/usuarios?pagina=1&porPagina=100&busqueda=administrador');
         expect(porRol.body.data.length).toBeGreaterThan(0);
         expect(porRol.body.data.every((u: any) => u.rol === 'admin')).toBe(true);
+    });
+});
+
+describe('API - resumen de ventas para el panel', () => {
+    let tokenRita = '';
+    let tokenCli = '';
+    const resumen = async (token: string, query = '') => request(app).get(`/ventas/resumen${query}`).set(auth(token));
+
+    beforeAll(async () => {
+        const vendedor = (await request(app).post('/vendedores').set(auth(tokenAdmin)).send({
+            nombre: 'Rita', apellido: 'Resumen', mail: 'rita@mail.com', dni: '37000001', telefono: '3415558001',
+        })).body.data.id;
+        const clienteId = (await request(app).post('/clientes').send({
+            nombre: 'Ciro', apellido: 'Resumen', dni: '37000002', mail: 'ciro@mail.com', telefono: '3415558002', direccion: 'Calle 5',
+        })).body.data.id;
+        await request(app).post('/usuarios').set(auth(tokenAdmin)).send({ usuario: 'rita', contraseña: 'rita1234', rol: 'vendedor', vendedorId: vendedor });
+        await request(app).post('/usuarios').set(auth(tokenAdmin)).send({ usuario: 'ciro', contraseña: 'ciro1234', rol: 'cliente', clienteId });
+        tokenRita = (await request(app).post('/usuarios/login').send({ usuario: 'rita', contraseña: 'rita1234' })).body.token;
+        tokenCli = (await request(app).post('/usuarios/login').send({ usuario: 'ciro', contraseña: 'ciro1234' })).body.token;
+    });
+
+    it('calcula pendientes, ventas y vendido en la base; el vendedor ve solo las suyas', async () => {
+        const antes = (await resumen(tokenAdmin)).body.data;
+        const producto = (await request(app).post('/productos').set(auth(tokenAdmin))
+            .send({ nombre: 'Molino', descripcion: 'd', importe_compra: 1, importe_venta: 1000, stock: 10 })).body.data.id;
+        const pedir = async (cantidad: number) => (await request(app).post('/ventas').set(auth(tokenCli))
+            .send({ items: [{ productoId: producto, cantidad }] })).body.data.id as string;
+
+        const [a, b] = [await pedir(2), await pedir(3)];
+        await pedir(1); // queda pendiente
+        await request(app).post(`/ventas/${a}/concretar`).set(auth(tokenRita)).send({ notificarCliente: false });
+        await request(app).post(`/ventas/${b}/concretar`).set(auth(tokenRita)).send({ notificarCliente: false });
+        await request(app).post(`/ventas/${b}/cancelar`).set(auth(tokenRita)).send({ notificarCliente: false });
+
+        const deRita = await resumen(tokenRita);
+        expect(deRita.status).toBe(200);
+        expect(deRita.body.data).toMatchObject({ ventas: 1, vendido: 2000 });
+
+        const total = (await resumen(tokenAdmin)).body.data;
+        expect(total.pendientes - antes.pendientes).toBe(1);
+        expect(total.ventas - antes.ventas).toBe(1);
+        expect(total.vendido - antes.vendido).toBe(2000);
+    });
+
+    it('acepta un período y lo valida; el cliente no tiene acceso', async () => {
+        const futuro = await resumen(tokenRita, '?desde=2099-01-01&hasta=2099-01-31');
+        expect(futuro.body.data).toMatchObject({ ventas: 0, vendido: 0 });
+        expect((await resumen(tokenRita, '?desde=2026-02-10&hasta=2026-02-01')).status).toBe(400);
+        expect((await resumen(tokenRita, '?desde=ayer')).status).toBe(400);
+        expect((await resumen(tokenCli)).status).toBe(403);
     });
 });

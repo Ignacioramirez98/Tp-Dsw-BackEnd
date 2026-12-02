@@ -127,6 +127,18 @@ describe('VentaService: avisos al concretar y cancelar', () => {
             findParaGestionar: async () => venta,
             findOne: async () => venta,
             guardarCambios: async (v: any, data: Record<string, unknown>) => Object.assign(v, data),
+            // Versión en memoria de las operaciones atómicas del repositorio real
+            cambiarEstadoSi: async (v: any, desde: string, hacia: string) => {
+                if (v.estado !== desde) return false;
+                v.estado = hacia;
+                return true;
+            },
+            descontarStock: async (movimientos: any[]) => {
+                const faltantes = movimientos.filter((m) => m.producto.stock < m.cantidad);
+                if (faltantes.length === 0) movimientos.forEach((m) => (m.producto.stock -= m.cantidad));
+                return faltantes;
+            },
+            devolverStock: async (movimientos: any[]) => movimientos.forEach((m) => (m.producto.stock += m.cantidad)),
         };
         const vendedores = { findOne: async () => ({ _id: vendedorId }) };
         const mailer = mailerFalso(resultadoMail);

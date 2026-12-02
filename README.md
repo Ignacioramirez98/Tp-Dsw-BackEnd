@@ -48,6 +48,7 @@ cp .env.example .env
 | `PORT` | Puerto del servidor (por defecto `3000`) |
 | `JWT_SECRET` | **Obligatorio.** Clave para firmar los tokens. Generar una con `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"` |
 | `JWT_EXPIRES_IN` | Duración del token (ej. `1h`) |
+| `LOGIN_LIMITE_POR_IP` | Opcional. Logins fallidos permitidos por IP cada 15 minutos (por defecto `20`) |
 | `FRONTEND_URL` | URL del frontend habilitada en CORS (ej. `http://localhost:4200`). En producción: la URL exacta del front desplegado, con `https://` y sin barra final. Admite varias separadas por coma. También se usa para el enlace "Ver mi pedido" de los mails |
 | `BLOB_READ_WRITE_TOKEN` | Solo en Vercel (la agrega Vercel al conectar un Blob store). Con ella, las imágenes se guardan en Vercel Blob; sin ella, en `public/uploads` |
 | `DNS_SERVERS` | Opcional. DNS para resolver la URL `mongodb+srv` de Atlas. Por defecto en desarrollo se usan `8.8.8.8,1.1.1.1` (evita `querySrv ECONNREFUSED` en algunas redes); `sistema` usa los DNS de la red. En Vercel no hace falta |
@@ -95,7 +96,7 @@ Usuarios de prueba que crea `--demo`:
 ### Tests
 
 - **Unitarios** (`src/tests/unit`): lógica de ventas, validaciones Zod, login y control de roles. Usan repositorios en memoria.
-- **Integración** (`src/tests/integration`): levanta la API completa con [supertest](https://github.com/ladjs/supertest) contra una base MongoDB de prueba (`crm_test`) y recorre el flujo login → alta de datos → venta → detalle, el CUU Concretar Venta (stock, estados y permisos), el CUU Realizar facturación (comprobante, numeración, doble facturación simultánea y permisos) y el filtro por rango de fechas. Por defecto usa `mongodb-memory-server`, que **descarga MongoDB la primera vez** (puede tardar un par de minutos). Para usar otro servidor de prueba: `TEST_MONGO_URI=mongodb://... npm run test:integration`. Nunca usa la base real.
+- **Integración** (`src/tests/integration`): levanta la API completa con [supertest](https://github.com/ladjs/supertest) contra una base MongoDB de prueba (`crm_test`) y recorre el flujo login → alta de datos → venta → detalle, el CUU Concretar Venta (stock, estados, permisos y concurrencia), el CUU Realizar facturación (comprobante, numeración, doble facturación simultánea y permisos) y el filtro por rango de fechas. Por defecto usa `mongodb-memory-server`, que **descarga MongoDB la primera vez** (puede tardar un par de minutos). Para usar otro servidor de prueba: `TEST_MONGO_URI=mongodb://... npm run test:integration`. Nunca usa la base real.
 
 ---
 
@@ -152,6 +153,13 @@ Content-Type: application/json
 }
 ```
 
+**Protección del login:**
+
+- Usuario inexistente y contraseña incorrecta responden igual: `401 Usuario o contraseña inválidos`, y tardan lo mismo (cuando el usuario no existe se compara contra un hash de relleno). Así no se puede averiguar qué usuarios existen.
+- Con **5 intentos fallidos seguidos** para un mismo nombre de usuario, ese nombre queda bloqueado **15 minutos** (`429`), aunque después llegue la contraseña correcta. El contador se guarda en la base (colección `intentos_login`, con borrado automático a las 24 horas) porque en Vercel cada pedido puede caer en otra instancia. Un login correcto lo vuelve a cero.
+- Además, cada IP puede fallar hasta `LOGIN_LIMITE_POR_IP` veces (20 por defecto) cada 15 minutos. Ese contador vive en la memoria de cada instancia: es una barrera extra, no la principal.
+- "Usuario desactivado" (`403`) solo se informa si la contraseña es correcta.
+
 ### Usar el Token
 
 Agregar a todas las peticiones protegidas:
@@ -179,7 +187,8 @@ GET /clientes?pagina=2&porPagina=10&busqueda=juan perez
 ```
 
 - `porPagina` va de 1 a 100 (por defecto 10). Valores inválidos responden 400.
-- `busqueda` separa las palabras y cada una tiene que aparecer en algún campo del registro (por ejemplo nombre o apellido), sin distinguir mayúsculas ni tildes. En ventas busca también por cliente, vendedor y productos; en solicitudes, por servicio, cliente y operario; en usuarios, por la persona vinculada.
+- `busqueda` separa las palabras y cada una tiene que ser **el comienzo de alguna palabra** del registro (por ejemplo del nombre o del apellido), sin distinguir mayúsculas ni tildes: `zub` encuentra "Zubiría", `ubiria` no. En ventas busca también por cliente, vendedor y productos; en solicitudes, por servicio, cliente y operario; en usuarios, por la persona vinculada.
+- **Con índice:** cada entidad buscable guarda en `terminos` (oculto en las respuestas) las palabras de sus campos ya normalizadas, y ese campo tiene un índice. Se calcula solo al crear y al editar. La búsqueda por comienzo de palabra (`^zub`) usa ese índice; una regex que busca en cualquier parte del texto obligaba a recorrer toda la colección. `npm run seed` completa `terminos` en los documentos cargados antes de este cambio.
 - Sin `pagina`, la respuesta es la lista completa (`{ "data": [...] }`), como la usan los desplegables de los formularios.
 
 ### Clientes
@@ -200,6 +209,7 @@ GET /clientes?pagina=2&porPagina=10&busqueda=juan perez
 ### Ventas
 
 - `GET /ventas` - Listar ventas, de la más nueva a la más vieja. Filtros: `estado`, `clienteId`, `vendedorId` y rango de fecha del pedido `desde` / `hasta` (AAAA-MM-DD, ambos días incluidos)
+- `GET /ventas/resumen` - **Indicadores del panel** (admin y vendedor), calculados en la base sin traer las ventas: `{ pendientes, ventas, vendido, desde, hasta }`. `pendientes` cuenta todos los pedidos pendientes; `ventas` y `vendido` (importe) cuentan las concretadas o facturadas con fecha de venta en el período, por defecto desde el 1 del mes hasta hoy (se puede pedir otro con `desde` / `hasta`). Un vendedor recibe solo las suyas
 - `GET /ventas/:id` - Detalle completo (cliente con localidad, vendedor, productos y servicios)
 - `POST /ventas` - Crear venta (siempre nace `pendiente`)
 - `PUT/PATCH /ventas/:id` - Actualizar venta (cliente, productos y servicios solo mientras está pendiente)
@@ -218,6 +228,7 @@ Las facturas **no se crean, editan ni borran** por estos endpoints: se emiten co
 
 ### Usuarios (solo admin)
 
+- `GET /usuarios/me` - **Cualquier usuario logueado.** Devuelve su sesión leída de la base: `usuarioId`, `usuario`, `rol`, `clienteId`, `vendedorId`, `operarioId` y `perfil` ("Apellido, Nombre"). El front toma de acá el rol para habilitar pantallas, nunca de lo que tenga guardado el navegador
 - `POST /usuarios` - Crear usuario (`usuario`, `contraseña`, `rol` y, según el rol, `clienteId`, `vendedorId` u `operarioId`). Los admins no se crean por API
 - `GET /usuarios` y `GET /usuarios/:id` - Listar y ver (la contraseña nunca se devuelve)
 - `PATCH /usuarios/:id` - Editar `usuario`, `contraseña`, `activo`, `rol` y perfil vinculado. Cambiar el rol exige el perfil que le corresponde (por ejemplo `rol: "vendedor"` + `vendedorId`)
@@ -259,8 +270,8 @@ pendiente ──concretar──▶ concretada ──facturar──▶ facturada
     └───────cancelar─────────┴──▶ cancelada
 ```
 
-- **Concretar** (vendedor o admin): verifica que haya stock de todos los productos y lo descuenta, deja la venta a nombre del vendedor (el admin indica `vendedorId`) y registra la fecha de venta. Acepta `fechaEntrega` opcional (no anterior a hoy). Si falta stock responde `409` con el detalle (`Stock insuficiente: Tractor (pedido 2, disponible 1)`) y no cambia nada.
-- **Cancelar**: vendedor o admin cancelan una venta pendiente o concretada; si estaba concretada, el stock vuelve. El cliente solo puede cancelar sus pedidos pendientes.
+- **Concretar** (vendedor o admin): verifica que haya stock de todos los productos y lo descuenta, deja la venta a nombre del vendedor (el admin indica `vendedorId`) y registra la fecha de venta. Acepta `fechaEntrega` opcional (no anterior a hoy). Si falta stock responde `409` con el detalle (`Stock insuficiente: Tractor (pedido 2, disponible 1)`) y no cambia nada. El estado y el stock se cambian con **operaciones atómicas** de MongoDB (la venta pasa a concretada solo si sigue pendiente, y cada producto se descuenta solo si `stock >= cantidad`): si dos vendedores concretan a la vez con la última unidad, uno lo logra y el otro recibe `409`.
+- **Cancelar**: vendedor o admin cancelan una venta pendiente o concretada; si estaba concretada, el stock vuelve (una sola vez, aunque dos personas cancelen al mismo tiempo). El cliente solo puede cancelar sus pedidos pendientes.
 - **Facturar** (vendedor o admin): solo una venta `concretada`. Emite la factura y la venta pasa a `facturada`; desde ahí ya no se puede cancelar ni eliminar.
 - Una transición no permitida (ej. concretar una venta cancelada) responde `409`.
 
@@ -338,7 +349,7 @@ Cuando un cliente crea una venta, la API la registra siempre a su nombre, en est
 
 La API corre en Vercel como función serverless: `api/index.js` usa el código compilado por `npm run build` (`dist/`) y abre la conexión a MongoDB una sola vez por instancia. `vercel.json` manda todas las rutas a esa función y sirve `public/` como archivos estáticos.
 
-1. **Base de datos:** cluster de MongoDB Atlas con un usuario de lectura/escritura y `0.0.0.0/0` en *Network Access* (Vercel no tiene IP fija). Cargar datos con `npm run seed -- --demo` apuntando el `.env` a esa base: además de los datos, el seed crea los índices únicos.
+1. **Base de datos:** cluster de MongoDB Atlas con un usuario de lectura/escritura y `0.0.0.0/0` en *Network Access* (Vercel no tiene IP fija). Cargar datos con `npm run seed -- --demo` apuntando el `.env` a esa base: además de los datos, el seed crea los índices únicos (y borra los de versiones anteriores, así que conviene volver a correrlo después de actualizar).
 2. **Proyecto en Vercel:** importar el repo, Framework Preset *Other*, Root Directory `./`. El build (`npm run build`) y la salida los define `vercel.json`.
 3. **Variables de entorno** del proyecto:
 
