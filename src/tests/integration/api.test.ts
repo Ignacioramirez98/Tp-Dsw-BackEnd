@@ -333,6 +333,41 @@ describe('API - CUU Concretar Venta', () => {
 
         expect((await request(app).delete(`/ventas/${ids.pedido}`).set(auth(tokenAdmin))).status).toBe(200);
     });
+
+    it('dos vendedores concretan a la vez con una sola unidad: uno lo logra y el otro recibe 409', async () => {
+        const ultimo = (await request(app).post('/productos').set(auth(tokenAdmin))
+            .send({ nombre: 'Último arado', descripcion: 'd', importe_compra: 1, importe_venta: 500, stock: 1 })).body.data.id;
+        const pedir = async () => (await request(app).post('/ventas').set(auth(tokenPedro))
+            .send({ items: [{ productoId: ultimo, cantidad: 1 }] })).body.data.id as string;
+        const [uno, dos] = [await pedir(), await pedir()];
+
+        const concretar = (id: string) => request(app).post(`/ventas/${id}/concretar`).set(auth(tokenVendedor)).send({ notificarCliente: false });
+        const respuestas = await Promise.all([concretar(uno), concretar(dos)]);
+
+        expect(respuestas.map((r) => r.status).sort()).toEqual([200, 409]);
+        expect((await request(app).get(`/productos/${ultimo}`).set(auth(tokenAdmin))).body.data.stock).toBe(0);
+        const estados = await Promise.all([uno, dos].map(async (id) => (await request(app).get(`/ventas/${id}`).set(auth(tokenAdmin))).body.data.estado));
+        expect(estados.sort()).toEqual(['concretada', 'pendiente']);
+    });
+
+    it('el mismo pedido concretado dos veces a la vez descuenta el stock una sola vez', async () => {
+        const id = (await request(app).post('/ventas').set(auth(tokenPedro))
+            .send({ items: [{ productoId: ids.producto, cantidad: 1 }] })).body.data.id;
+        const concretar = () => request(app).post(`/ventas/${id}/concretar`).set(auth(tokenVendedor)).send({ notificarCliente: false });
+
+        const respuestas = await Promise.all([concretar(), concretar()]);
+        expect(respuestas.map((r) => r.status).sort()).toEqual([200, 409]);
+        expect(await stock()).toBe(2);
+        ids.concretadaUna = id;
+    });
+
+    it('dos cancelaciones a la vez de una venta concretada devuelven el stock una sola vez', async () => {
+        const cancelar = () => request(app).post(`/ventas/${ids.concretadaUna}/cancelar`).set(auth(tokenVendedor)).send({ notificarCliente: false });
+
+        const respuestas = await Promise.all([cancelar(), cancelar()]);
+        expect(respuestas.map((r) => r.status).sort()).toEqual([200, 409]);
+        expect(await stock()).toBe(3);
+    });
 });
 
 describe('API - listado de ventas por rango de fecha', () => {

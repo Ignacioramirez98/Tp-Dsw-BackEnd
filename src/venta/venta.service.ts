@@ -5,9 +5,9 @@ import { VendedorRepository } from '../Vendedor/vendedor.repository.js';
 import { ProductoRepository } from '../producto/producto.repository.js';
 import { ServicioRepository } from '../servicio/servicio.repository.js';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../shared/errors.js';
+import type { MovimientoStock } from './venta.repository.js';
 import { descontoStock, motivoRechazo, puedePasar, type EstadoVenta } from './venta.estados.js';
 import type { Venta } from './venta.entity.js';
-import type { Producto } from '../producto/producto.entity.js';
 import type { AuthUser } from '../middleware/roleAuth.middleware.js';
 import { parseId, toObjectId } from '../shared/utils/object-id.js';
 import { UN_DIA_MS, inicioDelDia, leerFecha } from '../shared/utils/fechas.js';
@@ -169,6 +169,10 @@ export class VentaService {
      * CUU Concretar Venta: un vendedor confirma un pedido pendiente.
      * Verifica que haya stock de todos los productos, lo descuenta, asigna el vendedor
      * y registra la fecha de venta. Si falta stock de algo, no cambia nada.
+     *
+     * El estado y el stock se cambian con operaciones atómicas de la base: si dos vendedores
+     * concretan a la vez (el mismo pedido, o dos pedidos con el último producto), uno lo logra
+     * y el otro recibe 409; nunca se vende más de lo que hay.
      */
     async concretar(id: string, input: ConcretarInput = {}, actor?: Actor): Promise<ResultadoConAviso> {
         const venta = await this.ventaParaGestionar(id);
@@ -180,32 +184,35 @@ export class VentaService {
             throw new BadRequestError('La fecha de entrega no puede ser anterior a hoy');
         }
 
-        // Cantidades pedidas por producto (un producto puede repetirse en varios renglones)
-        const pedidos = new Map<string, { producto: Producto; cantidad: number }>();
-        for (const item of venta.items) {
-            const clave = item.producto._id.toHexString();
-            const pedido = pedidos.get(clave) ?? { producto: item.producto, cantidad: 0 };
-            pedido.cantidad += item.cantidad;
-            pedidos.set(clave, pedido);
+        const pedidos = movimientosDe(venta);
+        // Primer control con lo leído, para avisar sin tocar nada (el control que vale es el atómico)
+        exigirStock(pedidos.filter(({ producto, cantidad }) => producto.stock < cantidad));
+
+        // 1. Reclamar la venta: pasa a concretada solo si sigue pendiente
+        if (!(await this.repository.cambiarEstadoSi(venta, 'pendiente', 'concretada'))) {
+            throw new ConflictError('La venta cambió de estado recién (otra persona la concretó o la canceló). Actualizá la pantalla.');
         }
 
-        const faltantes = [...pedidos.values()]
-            .filter(({ producto, cantidad }) => producto.stock < cantidad)
-            .map(({ producto, cantidad }) => `${producto.nombre} (pedido ${cantidad}, disponible ${producto.stock})`);
+        // 2. Descontar el stock solo si alcanza; si no, la venta vuelve a pendiente
+        const faltantes = await this.repository.descontarStock(pedidos);
         if (faltantes.length > 0) {
-            throw new ConflictError(`Stock insuficiente: ${faltantes.join('; ')}`);
+            await this.repository.cambiarEstadoSi(venta, 'concretada', 'pendiente');
+            exigirStock(faltantes);
         }
 
-        for (const { producto, cantidad } of pedidos.values()) {
-            producto.stock -= cantidad;
+        // 3. El resto de los datos de la venta. Si esto falla, se deshace lo anterior
+        try {
+            await this.repository.guardarCambios(venta, {
+                vendedor: vendedorId,
+                fechaDeVenta: hoy,
+                ...(input.fechaEntrega !== undefined && { fechaEntrega: input.fechaEntrega }),
+            });
+        } catch (error) {
+            await this.repository.devolverStock(pedidos);
+            await this.repository.cambiarEstadoSi(venta, 'concretada', 'pendiente');
+            throw error;
         }
 
-        await this.repository.guardarCambios(venta, {
-            estado: 'concretada',
-            vendedor: vendedorId,
-            fechaDeVenta: hoy,
-            ...(input.fechaEntrega !== undefined && { fechaEntrega: input.fechaEntrega }),
-        });
         // El mail sale después de guardar: si falla, la venta queda concretada igual
         const concretada = await this.findOne(id);
         const notificacion = input.notificarCliente === false
@@ -217,6 +224,7 @@ export class VentaService {
     /**
      * Cancelación de la venta. Vendedor/admin pueden cancelar una venta pendiente o concretada
      * (si estaba concretada, el stock vuelve); el cliente solo puede cancelar sus pedidos pendientes.
+     * El cambio de estado es atómico: si dos personas cancelan a la vez, el stock vuelve una sola vez.
      */
     async cancelar(id: string, actor?: Actor, input: CancelarInput = {}): Promise<ResultadoConAviso> {
         const venta = await this.ventaParaGestionar(id);
@@ -229,13 +237,16 @@ export class VentaService {
         }
         this.exigirTransicion(venta, 'cancelada');
 
-        if (descontoStock(venta.estado)) {
-            for (const item of venta.items) {
-                item.producto.stock += item.cantidad;
-            }
+        const estadoLeido = venta.estado as EstadoVenta;
+        if (!(await this.repository.cambiarEstadoSi(venta, estadoLeido, 'cancelada'))) {
+            throw new ConflictError('La venta cambió de estado recién (otra persona la canceló o la modificó). Actualizá la pantalla.');
+        }
+        // Solo quien ganó el cambio de estado devuelve el stock
+        if (descontoStock(estadoLeido)) {
+            await this.repository.devolverStock(movimientosDe(venta));
         }
 
-        await this.repository.guardarCambios(venta, { estado: 'cancelada', fechaCancelacion: new Date() });
+        await this.repository.guardarCambios(venta, { fechaCancelacion: new Date() });
         const cancelada = await this.findOne(id, actor);
         const notificacion = input.notificarCliente === false
             ? NOTIFICACION_OMITIDA
@@ -347,4 +358,23 @@ export class VentaService {
 
         return { data, items };
     }
+}
+
+/** Unidades por producto de una venta (un producto puede repetirse en varios renglones). */
+function movimientosDe(venta: Venta): MovimientoStock[] {
+    const porProducto = new Map<string, MovimientoStock>();
+    for (const item of venta.items) {
+        const clave = item.producto._id.toHexString();
+        const movimiento = porProducto.get(clave) ?? { producto: item.producto, cantidad: 0 };
+        movimiento.cantidad += item.cantidad;
+        porProducto.set(clave, movimiento);
+    }
+    return [...porProducto.values()];
+}
+
+/** 409 con el detalle de lo que falta (vacío = hay stock de todo). */
+function exigirStock(faltantes: MovimientoStock[]): void {
+    if (faltantes.length === 0) return;
+    const detalle = faltantes.map(({ producto, cantidad }) => `${producto.nombre} (pedido ${cantidad}, disponible ${producto.stock})`);
+    throw new ConflictError(`Stock insuficiente: ${detalle.join('; ')}`);
 }

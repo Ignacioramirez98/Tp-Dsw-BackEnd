@@ -95,7 +95,7 @@ Usuarios de prueba que crea `--demo`:
 ### Tests
 
 - **Unitarios** (`src/tests/unit`): lógica de ventas, validaciones Zod, login y control de roles. Usan repositorios en memoria.
-- **Integración** (`src/tests/integration`): levanta la API completa con [supertest](https://github.com/ladjs/supertest) contra una base MongoDB de prueba (`crm_test`) y recorre el flujo login → alta de datos → venta → detalle, el CUU Concretar Venta (stock, estados y permisos), el CUU Realizar facturación (comprobante, numeración, doble facturación simultánea y permisos) y el filtro por rango de fechas. Por defecto usa `mongodb-memory-server`, que **descarga MongoDB la primera vez** (puede tardar un par de minutos). Para usar otro servidor de prueba: `TEST_MONGO_URI=mongodb://... npm run test:integration`. Nunca usa la base real.
+- **Integración** (`src/tests/integration`): levanta la API completa con [supertest](https://github.com/ladjs/supertest) contra una base MongoDB de prueba (`crm_test`) y recorre el flujo login → alta de datos → venta → detalle, el CUU Concretar Venta (stock, estados, permisos y concurrencia), el CUU Realizar facturación (comprobante, numeración, doble facturación simultánea y permisos) y el filtro por rango de fechas. Por defecto usa `mongodb-memory-server`, que **descarga MongoDB la primera vez** (puede tardar un par de minutos). Para usar otro servidor de prueba: `TEST_MONGO_URI=mongodb://... npm run test:integration`. Nunca usa la base real.
 
 ---
 
@@ -260,8 +260,8 @@ pendiente ──concretar──▶ concretada ──facturar──▶ facturada
     └───────cancelar─────────┴──▶ cancelada
 ```
 
-- **Concretar** (vendedor o admin): verifica que haya stock de todos los productos y lo descuenta, deja la venta a nombre del vendedor (el admin indica `vendedorId`) y registra la fecha de venta. Acepta `fechaEntrega` opcional (no anterior a hoy). Si falta stock responde `409` con el detalle (`Stock insuficiente: Tractor (pedido 2, disponible 1)`) y no cambia nada.
-- **Cancelar**: vendedor o admin cancelan una venta pendiente o concretada; si estaba concretada, el stock vuelve. El cliente solo puede cancelar sus pedidos pendientes.
+- **Concretar** (vendedor o admin): verifica que haya stock de todos los productos y lo descuenta, deja la venta a nombre del vendedor (el admin indica `vendedorId`) y registra la fecha de venta. Acepta `fechaEntrega` opcional (no anterior a hoy). Si falta stock responde `409` con el detalle (`Stock insuficiente: Tractor (pedido 2, disponible 1)`) y no cambia nada. El estado y el stock se cambian con **operaciones atómicas** de MongoDB (la venta pasa a concretada solo si sigue pendiente, y cada producto se descuenta solo si `stock >= cantidad`): si dos vendedores concretan a la vez con la última unidad, uno lo logra y el otro recibe `409`.
+- **Cancelar**: vendedor o admin cancelan una venta pendiente o concretada; si estaba concretada, el stock vuelve (una sola vez, aunque dos personas cancelen al mismo tiempo). El cliente solo puede cancelar sus pedidos pendientes.
 - **Facturar** (vendedor o admin): solo una venta `concretada`. Emite la factura y la venta pasa a `facturada`; desde ahí ya no se puede cancelar ni eliminar.
 - Una transición no permitida (ej. concretar una venta cancelada) responde `409`.
 

@@ -38,13 +38,25 @@ function armar(estado = 'pendiente', stock = { tractor: 3, rastra: 10 }) {
             Object.assign(v, data);
             guardados++;
         },
+        // Versión en memoria de las operaciones atómicas del repositorio real
+        cambiarEstadoSi: async (v: any, desde: string, hacia: string) => {
+            if (v.estado !== desde) return false;
+            v.estado = hacia;
+            return true;
+        },
+        descontarStock: async (movimientos: any[]) => {
+            const faltantes = movimientos.filter((m) => m.producto.stock < m.cantidad);
+            if (faltantes.length === 0) movimientos.forEach((m) => (m.producto.stock -= m.cantidad));
+            return faltantes;
+        },
+        devolverStock: async (movimientos: any[]) => movimientos.forEach((m) => (m.producto.stock += m.cantidad)),
     };
     const vendedorRepository = {
         findOne: async ({ _id }: { _id: ObjectId }) => (_id.equals(vendedorId) ? { _id } : undefined),
     };
     const service = new VentaService(ventaRepository as any, {} as any, vendedorRepository as any, {} as any, {} as any);
 
-    return { service, venta, tractor, rastra, id: venta._id.toHexString(), guardados: () => guardados };
+    return { service, venta, tractor, rastra, ventaRepository, id: venta._id.toHexString(), guardados: () => guardados };
 }
 
 const vendedor = { rol: 'vendedor' as const, clienteId: null, vendedorId: vendedorId.toHexString() };
@@ -88,6 +100,40 @@ describe('VentaService.concretar', () => {
         expect(ctx.rastra.stock).toBe(10);
         expect(ctx.venta.estado).toBe('pendiente');
         expect(ctx.guardados()).toBe(0);
+    });
+
+    it('si otra persona la concretó recién, responde 409 y no descuenta stock', async () => {
+        // Entre la lectura y el cambio, la venta dejó de estar pendiente en la base
+        ctx.ventaRepository.cambiarEstadoSi = async () => false;
+
+        await expect(ctx.service.concretar(ctx.id, {}, vendedor)).rejects.toThrow(/cambió de estado/);
+        expect(ctx.tractor.stock).toBe(3);
+        expect(ctx.rastra.stock).toBe(10);
+        expect(ctx.guardados()).toBe(0);
+    });
+
+    it('si el stock ya no alcanza en la base (lo usó otra venta), la venta vuelve a pendiente', async () => {
+        // Lo leído decía que alcanzaba, pero la actualización condicionada no pudo descontar
+        ctx.ventaRepository.descontarStock = async (movimientos: any[]) => {
+            ctx.tractor.stock = 0;
+            return movimientos.filter((m) => m.producto === ctx.tractor);
+        };
+
+        await expect(ctx.service.concretar(ctx.id, {}, vendedor))
+            .rejects.toThrow('Stock insuficiente: Tractor (pedido 2, disponible 0)');
+        expect(ctx.venta.estado).toBe('pendiente');
+        expect(ctx.guardados()).toBe(0);
+    });
+
+    it('si falla el guardado después de descontar, devuelve el stock y la venta vuelve a pendiente', async () => {
+        ctx.ventaRepository.guardarCambios = async () => {
+            throw new Error('se cortó la base');
+        };
+
+        await expect(ctx.service.concretar(ctx.id, {}, vendedor)).rejects.toThrow('se cortó la base');
+        expect(ctx.tractor.stock).toBe(3);
+        expect(ctx.rastra.stock).toBe(10);
+        expect(ctx.venta.estado).toBe('pendiente');
     });
 
     it('no concreta una venta que no está pendiente', async () => {
@@ -138,6 +184,15 @@ describe('VentaService.cancelar', () => {
 
         expect(ctx.tractor.stock).toBe(3);
         expect(ctx.venta.estado).toBe('cancelada');
+    });
+
+    it('si otra persona la canceló recién, responde 409 y el stock no vuelve dos veces', async () => {
+        const ctx = armar('concretada', { tractor: 1, rastra: 6 });
+        ctx.ventaRepository.cambiarEstadoSi = async () => false;
+
+        await expect(ctx.service.cancelar(ctx.id, vendedor)).rejects.toThrow(/cambió de estado/);
+        expect(ctx.tractor.stock).toBe(1);
+        expect(ctx.rastra.stock).toBe(6);
     });
 
     it('una venta facturada ya no se puede cancelar', async () => {
