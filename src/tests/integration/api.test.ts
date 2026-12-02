@@ -78,6 +78,28 @@ describe('API - autenticación', () => {
         expect(res.status).toBe(401);
     });
 
+    it('5 logins fallidos seguidos bloquean ese usuario (429) sin afectar a los demás', async () => {
+        const intento = (contraseña: string) => request(app).post('/usuarios/login').send({ usuario: cliente.usuario, contraseña });
+        for (let i = 0; i < 5; i++) expect((await intento('incorrecta')).status).toBe(401);
+
+        const bloqueado = await intento(cliente.contraseña);
+        expect(bloqueado.status).toBe(429);
+        expect(bloqueado.body.message).toMatch(/Demasiados intentos fallidos/);
+        expect((await request(app).post('/usuarios/login').send(admin)).status).toBe(200);
+
+        // Se libera para el resto de los tests (como si hubieran pasado los 15 minutos)
+        const { getORM } = await import('../../shared/db/conn.js');
+        await getORM().em.getConnection().getDb().collection('intentos_login').deleteMany({});
+        expect((await intento(cliente.contraseña)).status).toBe(200);
+    });
+
+    it('usuario inexistente y contraseña incorrecta responden igual', async () => {
+        const inexistente = await request(app).post('/usuarios/login').send({ usuario: 'no-existe', contraseña: 'cualquiera' });
+        const malaClave = await request(app).post('/usuarios/login').send({ ...admin, contraseña: 'incorrecta' });
+        expect(inexistente.status).toBe(401);
+        expect(inexistente.body).toEqual(malaClave.body);
+    });
+
     it('una ruta protegida sin token responde 401', async () => {
         const res = await request(app).get('/ventas');
         expect(res.status).toBe(401);

@@ -2,11 +2,13 @@ import { Router } from 'express';
 import { login, miSesion, crearUsuario, obtenerTodos, obtenerPorId, actualizarUsuario, desactivarUsuario, activarUsuario, eliminarUsuario } from './usuario.controller.js';
 import { protectRoute, requireRole } from '../middleware/roleAuth.middleware.js';
 import { asyncHandler } from '../middleware/async-handler.js';
+import { limiteDeLoginPorIp } from '../middleware/login-limit.middleware.js';
+import { config } from '../shared/config.js';
 
 const usuarioRouter = Router();
 
-// Login - público
-usuarioRouter.post('/login', asyncHandler(login));
+// Login - público, con límite de intentos fallidos por IP (y por usuario, en el service)
+usuarioRouter.post('/login', limiteDeLoginPorIp(config.loginLimitePorIp), asyncHandler(login));
 
 // Sesión actual - cualquier usuario logueado. Va antes de /:id para que "me" no se tome como un id
 usuarioRouter.get('/me', protectRoute, asyncHandler(miSesion));

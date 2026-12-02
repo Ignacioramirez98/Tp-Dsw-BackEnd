@@ -17,4 +17,6 @@ export const config = {
     jwtExpiresIn: process.env.JWT_EXPIRES_IN || '1h',
     // Orígenes del front permitidos por CORS (FRONTEND_URL puede tener varias URLs separadas por coma)
     frontendOrigins: parseOrigins(process.env.FRONTEND_URL),
+    // Logins fallidos permitidos por IP cada 15 minutos (además del bloqueo por usuario)
+    loginLimitePorIp: Number(process.env.LOGIN_LIMITE_POR_IP) || 20,
 };
