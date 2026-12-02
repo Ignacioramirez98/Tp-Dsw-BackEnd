@@ -130,9 +130,31 @@ describe('soloPropio', () => {
 describe('UsuarioService.login', () => {
     const clienteId = new ObjectId();
 
+    /** Contador de intentos en memoria (el real está en la base). */
+    function intentosEnMemoria() {
+        const fallidos = new Map<string, number>();
+        const bloqueos = new Map<string, Date>();
+        return {
+            fallidos,
+            bloqueadoHasta: async (u: string) => bloqueos.get(u) ?? null,
+            registrarFallo: async (u: string) => {
+                const n = (fallidos.get(u) ?? 0) + 1;
+                fallidos.set(u, n);
+                if (n >= 5) {
+                    bloqueos.set(u, new Date(Date.now() + 15 * 60 * 1000));
+                    fallidos.set(u, 0);
+                }
+            },
+            limpiar: async (u: string) => void fallidos.delete(u),
+        };
+    }
+
+    let intentos: ReturnType<typeof intentosEnMemoria>;
+
     async function servicioCon(usuario: Record<string, unknown> | undefined) {
         const repository = { findByUsuario: async () => usuario };
-        return new UsuarioService(repository as any);
+        intentos = intentosEnMemoria();
+        return new UsuarioService(repository as any, intentos);
     }
 
     async function usuarioActivo(extra: Record<string, unknown> = {}) {
@@ -168,8 +190,59 @@ describe('UsuarioService.login', () => {
             .rejects.toThrow('Usuario o contraseña inválidos');
     });
 
-    it('rechaza un usuario desactivado con 403', async () => {
+    it('avisa "desactivado" (403) solo a quien puso la contraseña correcta', async () => {
         const service = await servicioCon(await usuarioActivo({ activo: false }));
         await expect(service.login({ usuario: 'juan', contraseña: 'secreta123' })).rejects.toThrow(ForbiddenError);
+        // Con la contraseña mal responde igual que siempre: no revela que la cuenta existe
+        await expect(service.login({ usuario: 'juan', contraseña: 'incorrecta' })).rejects.toThrow('Usuario o contraseña inválidos');
+    });
+
+    it('con 5 fallos seguidos bloquea el usuario 15 minutos, aunque después llegue la contraseña correcta', async () => {
+        const service = await servicioCon(await usuarioActivo());
+        for (let i = 0; i < 5; i++) {
+            await expect(service.login({ usuario: 'juan', contraseña: 'incorrecta' })).rejects.toThrow(UnauthorizedError);
+        }
+        await expect(service.login({ usuario: 'juan', contraseña: 'secreta123' }))
+            .rejects.toThrow('Demasiados intentos fallidos. Probá de nuevo en 15 minutos.');
+    });
+
+    it('un usuario inexistente también se bloquea: el bloqueo no revela qué cuentas existen', async () => {
+        const service = await servicioCon(undefined);
+        for (let i = 0; i < 5; i++) {
+            await expect(service.login({ usuario: 'nadie', contraseña: 'incorrecta' })).rejects.toThrow(UnauthorizedError);
+        }
+        await expect(service.login({ usuario: 'nadie', contraseña: 'incorrecta' })).rejects.toThrow(/Demasiados intentos/);
+    });
+
+    it('un login correcto vuelve el contador a cero', async () => {
+        const service = await servicioCon(await usuarioActivo());
+        for (let i = 0; i < 4; i++) {
+            await expect(service.login({ usuario: 'juan', contraseña: 'incorrecta' })).rejects.toThrow(UnauthorizedError);
+        }
+        await service.login({ usuario: 'juan', contraseña: 'secreta123' });
+        expect(intentos.fallidos.has('juan')).toBe(false);
+    });
+});
+
+describe('Límite de logins fallidos por IP', () => {
+    it('después del límite responde 429, y los logins correctos no cuentan', async () => {
+        const express = (await import('express')).default;
+        const request = (await import('supertest')).default;
+        const { limiteDeLoginPorIp } = await import('../../middleware/login-limit.middleware.js');
+
+        const app = express();
+        app.use(express.json());
+        app.post('/login', limiteDeLoginPorIp(2), (req, res) => {
+            res.status(req.body.ok ? 200 : 401).json({});
+        });
+
+        expect((await request(app).post('/login').send({ ok: true })).status).toBe(200);
+        expect((await request(app).post('/login').send({ ok: false })).status).toBe(401);
+        expect((await request(app).post('/login').send({ ok: true })).status).toBe(200);
+        expect((await request(app).post('/login').send({ ok: false })).status).toBe(401);
+
+        const bloqueado = await request(app).post('/login').send({ ok: true });
+        expect(bloqueado.status).toBe(429);
+        expect(bloqueado.body.message).toMatch(/Demasiados intentos/);
     });
 });

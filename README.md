@@ -48,6 +48,7 @@ cp .env.example .env
 | `PORT` | Puerto del servidor (por defecto `3000`) |
 | `JWT_SECRET` | **Obligatorio.** Clave para firmar los tokens. Generar una con `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"` |
 | `JWT_EXPIRES_IN` | Duración del token (ej. `1h`) |
+| `LOGIN_LIMITE_POR_IP` | Opcional. Logins fallidos permitidos por IP cada 15 minutos (por defecto `20`) |
 | `FRONTEND_URL` | URL del frontend habilitada en CORS (ej. `http://localhost:4200`). En producción: la URL exacta del front desplegado, con `https://` y sin barra final. Admite varias separadas por coma. También se usa para el enlace "Ver mi pedido" de los mails |
 | `BLOB_READ_WRITE_TOKEN` | Solo en Vercel (la agrega Vercel al conectar un Blob store). Con ella, las imágenes se guardan en Vercel Blob; sin ella, en `public/uploads` |
 | `DNS_SERVERS` | Opcional. DNS para resolver la URL `mongodb+srv` de Atlas. Por defecto en desarrollo se usan `8.8.8.8,1.1.1.1` (evita `querySrv ECONNREFUSED` en algunas redes); `sistema` usa los DNS de la red. En Vercel no hace falta |
@@ -151,6 +152,13 @@ Content-Type: application/json
   "data": { "usuarioId": "...", "usuario": "admin", "rol": "admin" }
 }
 ```
+
+**Protección del login:**
+
+- Usuario inexistente y contraseña incorrecta responden igual: `401 Usuario o contraseña inválidos`, y tardan lo mismo (cuando el usuario no existe se compara contra un hash de relleno). Así no se puede averiguar qué usuarios existen.
+- Con **5 intentos fallidos seguidos** para un mismo nombre de usuario, ese nombre queda bloqueado **15 minutos** (`429`), aunque después llegue la contraseña correcta. El contador se guarda en la base (colección `intentos_login`, con borrado automático a las 24 horas) porque en Vercel cada pedido puede caer en otra instancia. Un login correcto lo vuelve a cero.
+- Además, cada IP puede fallar hasta `LOGIN_LIMITE_POR_IP` veces (20 por defecto) cada 15 minutos. Ese contador vive en la memoria de cada instancia: es una barrera extra, no la principal.
+- "Usuario desactivado" (`403`) solo se informa si la contraseña es correcta.
 
 ### Usar el Token
 

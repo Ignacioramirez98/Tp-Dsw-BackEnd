@@ -25,6 +25,9 @@ export async function crearIndices(orm: MikroORM): Promise<void> {
         }
     }
 
+    // Los intentos de login fallidos se borran solos 24 horas después del último fallo
+    await db.collection('intentos_login').createIndex({ ultimoFallo: 1 }, { name: 'intentos_login_ttl', expireAfterSeconds: 24 * 60 * 60 });
+
     // Los usuarios creados antes guardaban en null los perfiles que no usan: se borra ese campo
     if (existentes.includes('usuarios')) {
         for (const campo of ['clienteId', 'vendedorId', 'operarioId']) {
