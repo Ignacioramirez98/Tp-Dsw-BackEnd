@@ -218,6 +218,7 @@ Las facturas **no se crean, editan ni borran** por estos endpoints: se emiten co
 
 ### Usuarios (solo admin)
 
+- `GET /usuarios/me` - **Cualquier usuario logueado.** Devuelve su sesión leída de la base: `usuarioId`, `usuario`, `rol`, `clienteId`, `vendedorId`, `operarioId` y `perfil` ("Apellido, Nombre"). El front toma de acá el rol para habilitar pantallas, nunca de lo que tenga guardado el navegador
 - `POST /usuarios` - Crear usuario (`usuario`, `contraseña`, `rol` y, según el rol, `clienteId`, `vendedorId` u `operarioId`). Los admins no se crean por API
 - `GET /usuarios` y `GET /usuarios/:id` - Listar y ver (la contraseña nunca se devuelve)
 - `PATCH /usuarios/:id` - Editar `usuario`, `contraseña`, `activo`, `rol` y perfil vinculado. Cambiar el rol exige el perfil que le corresponde (por ejemplo `rol: "vendedor"` + `vendedorId`)

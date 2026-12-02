@@ -130,6 +130,17 @@ export class UsuarioService {
         return armarPagina(items.map(toUsuarioDTO), total, paginacion);
     }
 
+    /**
+     * Sesión del usuario logueado, leída de la base (lo usa GET /usuarios/me).
+     * protectRoute ya comprobó que la cuenta existe, está activa y coincide con el token.
+     */
+    async sesion(usuarioId: string) {
+        const usuario = await this.repository.findOne({ _id: parseId(usuarioId) });
+        if (!usuario) throw new NotFoundError('Usuario no encontrado');
+        const { _id, usuario: nombre, rol, clienteId, vendedorId, operarioId, perfil } = toUsuarioDTO(usuario);
+        return { usuarioId: _id, usuario: nombre, rol, clienteId, vendedorId, operarioId, perfil };
+    }
+
     async findOne(id: string) {
         const usuario = await this.repository.findOne({ _id: parseId(id) });
         if (!usuario) throw new NotFoundError('Usuario no encontrado');
