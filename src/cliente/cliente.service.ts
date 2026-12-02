@@ -5,7 +5,7 @@ import { SolicitudServicioRepository } from '../solicitud-servicio/solicitud-ser
 import { UsuarioRepository } from '../usuario/usuario.repository.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../shared/errors.js';
 import { parseId, toObjectId } from '../shared/utils/object-id.js';
-import { armarPagina, condicionDeBusqueda, conBusqueda, enCampos, type Paginacion, regexBusqueda } from '../shared/utils/paginacion.js';
+import { armarPagina, condicionDeBusqueda, conBusqueda, enTerminosPropios, type Paginacion, regexBusqueda } from '../shared/utils/paginacion.js';
 
 export interface ClienteFiltros {
     nombre?: string;
@@ -31,8 +31,8 @@ export class ClienteService {
         if (filtros.apellido) query.apellido = regexBusqueda(filtros.apellido);
         if (filtros.dni) query.dni = filtros.dni;
         if (filtros.localidadId) query.localidad = parseId(filtros.localidadId, 'localidadId');
-        const campos = enCampos(['nombre', 'apellido', 'razon_social', 'dni', 'mail']);
-        return conBusqueda(query, await condicionDeBusqueda(filtros.busqueda, campos));
+        // Busca en nombre, apellido, razón social, DNI y mail (campo terminos, con índice)
+        return conBusqueda(query, await condicionDeBusqueda(filtros.busqueda, enTerminosPropios));
     }
 
     async findAll(filtros: ClienteFiltros = {}) {

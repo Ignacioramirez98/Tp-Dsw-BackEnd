@@ -59,12 +59,11 @@ export class SolicitudServicioService {
             query.$or = [{ operario: this.operarioDelActor(actor) }, { operario: null }];
         }
 
-        const condicion = await condicionDeBusqueda(filtros.busqueda, async (regex) => {
-            const persona = { $or: [{ nombre: regex }, { apellido: regex }] };
+        const condicion = await condicionDeBusqueda(filtros.busqueda, async (enTerminos) => {
             const [servicios, clientes, operarios] = await Promise.all([
-                this.servicioRepository.idsDonde({ descripcion: regex }),
-                this.clienteRepository.idsDonde(persona),
-                this.operarioRepository.idsDonde(persona),
+                this.servicioRepository.idsDonde(enTerminos),
+                this.clienteRepository.idsDonde(enTerminos),
+                this.operarioRepository.idsDonde(enTerminos),
             ]);
             const alternativas: Record<string, unknown>[] = [];
             if (servicios.length) alternativas.push({ servicio: { $in: servicios } });

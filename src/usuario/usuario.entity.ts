@@ -1,5 +1,6 @@
-import { Entity, OneToOne, OptionalProps, PrimaryKey, Property, Unique } from '@mikro-orm/core';
+import { BeforeCreate, BeforeUpdate, Entity, Index, OneToOne, OptionalProps, PrimaryKey, Property, Unique } from '@mikro-orm/core';
 import { ObjectId } from 'mongodb';
+import { terminosDe } from '../shared/utils/terminos.js';
 import { Cliente } from '../cliente/cliente.entity.js';
 import { Vendedor } from '../Vendedor/vendedor.entity.js';
 import { Operario } from '../operario/operario.entity.js';
@@ -20,7 +21,7 @@ const soloConPerfil = (campo: string) => ({ partialFilterExpression: { [campo]: 
 @Unique({ name: 'usuario_operario_unico', properties: ['operario'], options: soloConPerfil('operarioId') })
 export class Usuario {
     // Campos con valor por defecto: no hace falta pasarlos al crear
-    [OptionalProps]?: 'activo' | 'createdAt' | 'updatedAt';
+    [OptionalProps]?: 'activo' | 'createdAt' | 'updatedAt' | 'terminos';
 
     @PrimaryKey({ type: 'ObjectId' })
     _id!: ObjectId;
@@ -52,4 +53,15 @@ export class Usuario {
 
     @Property({ type: 'Date', onUpdate: () => new Date() })
     updatedAt: Date = new Date();
+
+    /** Palabras de nombre de usuario, normalizadas e indexadas para buscar rápido (shared/utils/terminos.ts). */
+    @Property({ type: 'array', hidden: true })
+    @Index()
+    terminos: string[] = [];
+
+    @BeforeCreate()
+    @BeforeUpdate()
+    calcularTerminos() {
+        this.terminos = terminosDe(this.usuario);
+    }
 }

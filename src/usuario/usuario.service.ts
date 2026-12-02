@@ -131,15 +131,15 @@ export class UsuarioService {
 
     /** Busca en el nombre de usuario, el rol y el nombre de la persona vinculada. */
     private async consulta(filtros: { busqueda?: string }) {
-        const condicion = await condicionDeBusqueda(filtros.busqueda, async (regex) => {
-            const persona = { $or: [{ nombre: regex }, { apellido: regex }] };
+        const condicion = await condicionDeBusqueda(filtros.busqueda, async (enTerminos, regex) => {
             const [clientes, vendedores, operarios] = await Promise.all([
-                this.repository.idsDePerfiles('cliente', persona),
-                this.repository.idsDePerfiles('vendedor', persona),
-                this.repository.idsDePerfiles('operario', persona),
+                this.repository.idsDePerfiles('cliente', enTerminos),
+                this.repository.idsDePerfiles('vendedor', enTerminos),
+                this.repository.idsDePerfiles('operario', enTerminos),
             ]);
+            // Los roles son 4 nombres fijos: se comparan en memoria
             const roles = (Object.keys(ETIQUETA_ROL) as Rol[]).filter((rol) => regex.test(ETIQUETA_ROL[rol]) || regex.test(rol));
-            const alternativas: Record<string, unknown>[] = [{ usuario: regex }];
+            const alternativas: Record<string, unknown>[] = [enTerminos];
             if (roles.length) alternativas.push({ rol: { $in: roles } });
             if (clientes.length) alternativas.push({ cliente: { $in: clientes } });
             if (vendedores.length) alternativas.push({ vendedor: { $in: vendedores } });

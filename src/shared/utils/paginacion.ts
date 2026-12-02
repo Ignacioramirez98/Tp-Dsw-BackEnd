@@ -1,5 +1,6 @@
 import type { Request } from 'express';
 import { BadRequestError } from '../errors.js';
+import { condicionDeTerminos, sinTildes } from './terminos.js';
 
 /**
  * Paginación y búsqueda de los listados del lado del servidor.
@@ -59,9 +60,6 @@ const VARIANTES: Record<string, string> = {
     a: 'aáàäâ', e: 'eéèëê', i: 'iíìïî', o: 'oóòöô', u: 'uúùüû', n: 'nñ',
 };
 
-/** Quita tildes y pasa a minúsculas. */
-const sinTildes = (texto: string) => texto.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
-
 /**
  * Expresión regular para buscar una palabra dentro de un texto: sin distinguir mayúsculas ni tildes.
  * Los caracteres especiales se escapan, así lo que escribe el usuario nunca se interpreta como regex.
@@ -85,27 +83,31 @@ export function palabrasDe(busqueda: string | undefined): string[] {
 
 /**
  * Condición de Mongo para una búsqueda de varias palabras: cada palabra tiene que aparecer
- * en alguno de los campos (así "juan perez" encuentra a Juan en nombre y Pérez en apellido).
- * `condicionesDePalabra` arma, para una palabra, las alternativas donde puede aparecer.
+ * en algún lado (así "juan perez" encuentra a Juan en nombre y Pérez en apellido).
+ * `condicionesDePalabra` arma, para una palabra, las alternativas donde puede aparecer. Recibe:
+ * - `enTerminos`: la condición sobre el campo indexado `terminos` (ver shared/utils/terminos.ts),
+ *   que sirve para la propia colección y para buscar ids en otra (clientes, productos, etc.);
+ * - `regex`: la misma palabra como regex, para comparar en memoria (ej. el nombre de un rol).
  * Devuelve null si no hay nada que buscar.
  */
 export async function condicionDeBusqueda(
     busqueda: string | undefined,
-    condicionesDePalabra: (regex: RegExp) => Promise<Record<string, unknown>[]> | Record<string, unknown>[],
+    condicionesDePalabra: (enTerminos: Record<string, unknown>, regex: RegExp) => Promise<Record<string, unknown>[]> | Record<string, unknown>[],
 ): Promise<Record<string, unknown> | null> {
-    const palabras = palabrasDe(busqueda);
-    if (!palabras.length) return null;
     const porPalabra: Record<string, unknown>[] = [];
-    for (const palabra of palabras) {
-        const alternativas = await condicionesDePalabra(regexBusqueda(palabra));
+    for (const palabra of palabrasDe(busqueda)) {
+        const enTerminos = condicionDeTerminos(palabra);
+        // Una "palabra" sin letras ni números (ej. "(*") no filtra nada
+        if (!enTerminos) continue;
+        const alternativas = await condicionesDePalabra(enTerminos, regexBusqueda(palabra));
         // Si la palabra no puede aparecer en ningún lado, no hay resultados
         porPalabra.push(alternativas.length ? { $or: alternativas } : { _id: null });
     }
-    return { $and: porPalabra };
+    return porPalabra.length ? { $and: porPalabra } : null;
 }
 
-/** Busca la palabra en estos campos del propio documento. */
-export const enCampos = (campos: string[]) => (regex: RegExp) => campos.map((campo) => ({ [campo]: regex }));
+/** Busca la palabra en los términos indexados del propio documento. */
+export const enTerminosPropios = (enTerminos: Record<string, unknown>) => [enTerminos];
 
 /** Suma la condición de búsqueda a la consulta (respetando otros $and que ya tenga). */
 export function conBusqueda(query: Record<string, unknown>, condicion: Record<string, unknown> | null) {

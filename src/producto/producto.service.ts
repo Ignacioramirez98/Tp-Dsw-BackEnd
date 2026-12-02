@@ -2,7 +2,7 @@ import { ProductoRepository } from './producto.repository.js';
 import { VentaRepository } from '../venta/venta.repository.js';
 import { ConflictError, NotFoundError } from '../shared/errors.js';
 import { parseId } from '../shared/utils/object-id.js';
-import { armarPagina, condicionDeBusqueda, conBusqueda, enCampos, type Paginacion, regexBusqueda } from '../shared/utils/paginacion.js';
+import { armarPagina, condicionDeBusqueda, conBusqueda, enTerminosPropios, type Paginacion, regexBusqueda } from '../shared/utils/paginacion.js';
 
 export interface ProductoFiltros {
     nombre?: string;
@@ -21,7 +21,7 @@ export class ProductoService {
         const query: Record<string, unknown> = {};
         if (filtros.nombre) query.nombre = regexBusqueda(filtros.nombre);
         if (filtros.descripcion) query.descripcion = regexBusqueda(filtros.descripcion);
-        return conBusqueda(query, await condicionDeBusqueda(filtros.busqueda, enCampos(['nombre', 'descripcion'])));
+        return conBusqueda(query, await condicionDeBusqueda(filtros.busqueda, enTerminosPropios));
     }
 
     async findAll(filtros: ProductoFiltros = {}) {

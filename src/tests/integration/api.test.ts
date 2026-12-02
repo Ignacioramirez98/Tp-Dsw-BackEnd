@@ -976,6 +976,47 @@ describe('API - paginación y búsqueda en el servidor', () => {
         expect((await get('/clientes?pagina=1&busqueda=(%5B*')).status).toBe(200);
     });
 
+    it('busca por el comienzo de cada palabra y no expone el campo interno de búsqueda', async () => {
+        const apellidos = async (busqueda: string) =>
+            (await get(`/clientes?pagina=1&busqueda=${encodeURIComponent(busqueda)}`)).body.data.map((c: any) => c.apellido);
+        expect(await apellidos('zub')).toEqual(['Pérez Zubiría']);
+        expect(await apellidos('martin@mail')).toEqual(['Pérez Zubiría']);
+        // Una parte del medio de la palabra ya no coincide (es lo que permite usar el índice)
+        expect(await apellidos('ubiria')).toEqual([]);
+
+        const detalle = await get(`/clientes/${ids.cliente}`);
+        expect(detalle.body.data).not.toHaveProperty('terminos');
+    });
+
+    it('al editar, los términos se actualizan solos', async () => {
+        const nuevo = (await request(app).post('/clientes').send({
+            nombre: 'Ana', apellido: 'Provisoria', dni: '36000009', mail: 'ana@mail.com', telefono: '3415557009', direccion: 'Calle 1',
+        })).body.data.id;
+        expect((await request(app).patch(`/clientes/${nuevo}`).set(auth(tokenAdmin)).send({ apellido: 'Definitiva' })).status).toBe(200);
+
+        const buscar = async (texto: string) => (await get(`/clientes?pagina=1&busqueda=${texto}`)).body.paginacion.total;
+        expect(await buscar('definitiva')).toBe(1);
+        expect(await buscar('provisoria')).toBe(0);
+    });
+
+    it('la búsqueda usa el índice de terminos (no recorre toda la colección)', async () => {
+        const { getORM } = await import('../../shared/db/conn.js');
+        const plan: any = await getORM().em.getConnection().getDb().collection('clientes')
+            .find({ terminos: /^zub/ }).explain('queryPlanner');
+        expect(JSON.stringify(plan.queryPlanner.winningPlan)).toContain('IXSCAN');
+    });
+
+    it('el seed completa los términos de los documentos cargados antes de que existiera el campo', async () => {
+        const { getORM } = await import('../../shared/db/conn.js');
+        const { recalcularTerminos } = await import('../../shared/db/indices.js');
+        const db = getORM().em.getConnection().getDb();
+        await db.collection('localidades').insertOne({ nombre: 'Villa Gobernador Gálvez', codigo_postal: '2124' });
+
+        expect((await get('/localidades?pagina=1&busqueda=galvez')).body.paginacion.total).toBe(0);
+        await recalcularTerminos(getORM());
+        expect((await get('/localidades?pagina=1&busqueda=galvez')).body.paginacion.total).toBe(1);
+    });
+
     it('en ventas busca por cliente o producto, y el cliente solo pagina sus compras', async () => {
         const pedido = await request(app).post('/ventas').set(auth(tokenMartin))
             .send({ items: [{ productoId: ids['Zeta Producto 07'], cantidad: 1 }] });
