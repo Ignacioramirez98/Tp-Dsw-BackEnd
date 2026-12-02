@@ -500,6 +500,22 @@ describe('API - ABM de Usuarios', () => {
         expect(detalle.body.data).toMatchObject({ usuario: 'abm_suelto', rol: 'cliente', activo: true, clienteId: ids.cliente });
     });
 
+    it('GET /usuarios/me devuelve la sesión según la base, para cualquier rol', async () => {
+        const token = (await login('abm_suelto')).body.token;
+        const propia = await request(app).get('/usuarios/me').set(auth(token));
+        expect(propia.status).toBe(200);
+        expect(propia.body.data).toMatchObject({
+            usuarioId: ids.suelto, usuario: 'abm_suelto', rol: 'cliente', clienteId: ids.cliente,
+            vendedorId: null, operarioId: null, perfil: 'Cliente, Abm',
+        });
+        expect(JSON.stringify(propia.body)).not.toContain('contraseña');
+
+        const delAdmin = await request(app).get('/usuarios/me').set(auth(tokenAdmin));
+        expect(delAdmin.body.data).toMatchObject({ usuario: admin.usuario, rol: 'admin', clienteId: null });
+
+        expect((await request(app).get('/usuarios/me')).status).toBe(401);
+    });
+
     it('varios usuarios sin algún perfil no chocan entre sí, pero un perfil no se repite', async () => {
         // Antes los índices únicos contaban los perfiles vacíos (null) y el segundo alta daba 409
         const nuevoCliente = async (dni: string) => (await request(app).post('/clientes').send({
@@ -555,8 +571,13 @@ describe('API - ABM de Usuarios', () => {
     });
 
     it('desactiva (ya no puede entrar) y vuelve a activar', async () => {
+        const tokenPrevio = (await login('abm_suelto', 'nueva-clave-1')).body.token;
         const baja = await request(app).patch(`/usuarios/${ids.suelto}/desactivar`).set(auth(tokenAdmin));
         expect(baja.status).toBe(200);
+        // Con la cuenta desactivada, /me tampoco confirma la sesión: el front la cierra
+        const me = await request(app).get('/usuarios/me').set(auth(tokenPrevio));
+        expect(me.status).toBe(401);
+        expect(me.body.codigo).toBe('usuario_desactivado');
         expect((await login('abm_suelto', 'nueva-clave-1')).status).toBe(403);
 
         const alta = await request(app).patch(`/usuarios/${ids.suelto}/activar`).set(auth(tokenAdmin));

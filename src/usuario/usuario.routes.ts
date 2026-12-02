@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { login, crearUsuario, obtenerTodos, obtenerPorId, actualizarUsuario, desactivarUsuario, activarUsuario, eliminarUsuario } from './usuario.controller.js';
+import { login, miSesion, crearUsuario, obtenerTodos, obtenerPorId, actualizarUsuario, desactivarUsuario, activarUsuario, eliminarUsuario } from './usuario.controller.js';
 import { protectRoute, requireRole } from '../middleware/roleAuth.middleware.js';
 import { asyncHandler } from '../middleware/async-handler.js';
 
@@ -7,6 +7,9 @@ const usuarioRouter = Router();
 
 // Login - público
 usuarioRouter.post('/login', asyncHandler(login));
+
+// Sesión actual - cualquier usuario logueado. Va antes de /:id para que "me" no se tome como un id
+usuarioRouter.get('/me', protectRoute, asyncHandler(miSesion));
 
 // Gestión de usuarios - solo admin
 usuarioRouter.post('/', protectRoute, requireRole('admin'), asyncHandler(crearUsuario));
