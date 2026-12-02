@@ -85,11 +85,11 @@ export class VentaService {
         if (actor?.rol === 'cliente') query.cliente = this.clienteDelActor(actor);
 
         // Cada palabra puede estar en el cliente, el vendedor o en alguno de los productos
-        const condicion = await condicionDeBusqueda(filtros.busqueda, async (regex) => {
+        const condicion = await condicionDeBusqueda(filtros.busqueda, async (enTerminos) => {
             const [clientes, vendedores, productos] = await Promise.all([
-                this.clienteRepository.idsDonde({ $or: [{ nombre: regex }, { apellido: regex }, { razon_social: regex }] }),
-                this.vendedorRepository.idsDonde({ $or: [{ nombre: regex }, { apellido: regex }] }),
-                this.productoRepository.idsDonde({ nombre: regex }),
+                this.clienteRepository.idsDonde(enTerminos),
+                this.vendedorRepository.idsDonde(enTerminos),
+                this.productoRepository.idsDonde(enTerminos),
             ]);
             const ventas = await this.repository.ventasConProductos(productos);
             const alternativas: Record<string, unknown>[] = [];

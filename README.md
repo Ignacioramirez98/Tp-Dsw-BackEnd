@@ -187,7 +187,8 @@ GET /clientes?pagina=2&porPagina=10&busqueda=juan perez
 ```
 
 - `porPagina` va de 1 a 100 (por defecto 10). Valores inválidos responden 400.
-- `busqueda` separa las palabras y cada una tiene que aparecer en algún campo del registro (por ejemplo nombre o apellido), sin distinguir mayúsculas ni tildes. En ventas busca también por cliente, vendedor y productos; en solicitudes, por servicio, cliente y operario; en usuarios, por la persona vinculada.
+- `busqueda` separa las palabras y cada una tiene que ser **el comienzo de alguna palabra** del registro (por ejemplo del nombre o del apellido), sin distinguir mayúsculas ni tildes: `zub` encuentra "Zubiría", `ubiria` no. En ventas busca también por cliente, vendedor y productos; en solicitudes, por servicio, cliente y operario; en usuarios, por la persona vinculada.
+- **Con índice:** cada entidad buscable guarda en `terminos` (oculto en las respuestas) las palabras de sus campos ya normalizadas, y ese campo tiene un índice. Se calcula solo al crear y al editar. La búsqueda por comienzo de palabra (`^zub`) usa ese índice; una regex que busca en cualquier parte del texto obligaba a recorrer toda la colección. `npm run seed` completa `terminos` en los documentos cargados antes de este cambio.
 - Sin `pagina`, la respuesta es la lista completa (`{ "data": [...] }`), como la usan los desplegables de los formularios.
 
 ### Clientes

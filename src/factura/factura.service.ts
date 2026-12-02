@@ -7,7 +7,7 @@ import { parseId, toObjectId } from '../shared/utils/object-id.js';
 import { UN_DIA_MS, leerFecha } from '../shared/utils/fechas.js';
 import { BadRequestError } from '../shared/errors.js';
 import { armarComprobante } from './factura.calculo.js';
-import { armarPagina, condicionDeBusqueda, conBusqueda, type Paginacion } from '../shared/utils/paginacion.js';
+import { armarPagina, condicionDeBusqueda, conBusqueda, enTerminosPropios, type Paginacion } from '../shared/utils/paginacion.js';
 
 export interface FacturaFiltros {
     clienteId?: string;
@@ -45,8 +45,8 @@ export class FacturaService {
         if (actor?.rol === 'cliente') query.cliente = this.clienteDelActor(actor);
 
         // Los datos del cliente están copiados en la factura (receptor): se busca ahí
-        const campos = ['numero', 'receptor.nombre', 'receptor.razonSocial', 'receptor.dni'];
-        return conBusqueda(query, await condicionDeBusqueda(filtros.busqueda, (regex) => campos.map((campo) => ({ [campo]: regex }))));
+        // (número, nombre, razón social y DNI, en el campo terminos de la factura, con índice)
+        return conBusqueda(query, await condicionDeBusqueda(filtros.busqueda, enTerminosPropios));
     }
 
     async findAll(filtros: FacturaFiltros = {}, actor?: ActorFactura) {

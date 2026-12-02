@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { armarPagina, condicionDeBusqueda, conBusqueda, leerPaginacion, palabrasDe, regexBusqueda } from '../../shared/utils/paginacion.js';
+import { condicionDeTerminos, terminosDe } from '../../shared/utils/terminos.js';
 import { BadRequestError } from '../../shared/errors.js';
 
 /** Tests unitarios de la paginación y la búsqueda del lado del servidor. */
@@ -50,9 +51,14 @@ describe('regexBusqueda', () => {
 describe('condicionDeBusqueda', () => {
     it('separa en palabras y exige que cada una aparezca en algún campo', async () => {
         expect(palabrasDe('  juan   perez ')).toEqual(['juan', 'perez']);
-        const condicion = await condicionDeBusqueda('juan perez', (re) => [{ nombre: re }, { apellido: re }]);
-        expect(condicion?.$and).toHaveLength(2);
+        const condicion = await condicionDeBusqueda('juan perez', (enTerminos) => [enTerminos]);
+        expect(condicion).toEqual({ $and: [{ $or: [{ terminos: /^juan/ }] }, { $or: [{ terminos: /^perez/ }] }] });
         expect(await condicionDeBusqueda('   ', () => [])).toBeNull();
+    });
+
+    it('una "palabra" sin letras ni números no filtra nada', async () => {
+        expect(await condicionDeBusqueda('(*', () => [])).toBeNull();
+        expect(await condicionDeBusqueda('juan (*', (t) => [t])).toEqual({ $and: [{ $or: [{ terminos: /^juan/ }] }] });
     });
 
     it('una palabra que no puede aparecer en ningún lado no devuelve resultados', async () => {
@@ -63,5 +69,25 @@ describe('condicionDeBusqueda', () => {
     it('se suma a los filtros que ya tiene la consulta', () => {
         const query = conBusqueda({ estado: 'pendiente', $and: [{ a: 1 }] }, { $and: [{ b: 2 }] });
         expect(query).toEqual({ estado: 'pendiente', $and: [{ a: 1 }, { b: 2 }] });
+    });
+});
+
+describe('Términos de búsqueda (campo indexado)', () => {
+    it('separa los textos en palabras normalizadas, sin repetir', () => {
+        expect(terminosDe('Martín', 'Pérez Zubiría', 'martin@mail.com', null, undefined))
+            .toEqual(['martin', 'perez', 'zubiria', 'mail', 'com']);
+        expect(terminosDe('Ñandú', 'Tractor 120 HP')).toEqual(['nandu', 'tractor', '120', 'hp']);
+    });
+
+    it('busca por el comienzo de la palabra, que es lo que puede usar el índice', () => {
+        expect(condicionDeTerminos('TRÁC')).toEqual({ terminos: /^trac/ });
+        const [condicion] = [condicionDeTerminos('trac')!.terminos as RegExp];
+        expect(['tractor'].some((t) => condicion.test(t))).toBe(true);
+        expect(['contractor'].some((t) => condicion.test(t))).toBe(false);
+    });
+
+    it('una palabra con signos exige que cada parte empiece algún término', () => {
+        expect(condicionDeTerminos('juan.pe')).toEqual({ $and: [{ terminos: /^juan/ }, { terminos: /^pe/ }] });
+        expect(condicionDeTerminos('(*')).toBeNull();
     });
 });
